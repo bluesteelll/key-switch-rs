@@ -701,6 +701,21 @@ impl Engine {
         self.keys.is_active(vk)
     }
 
+    /// What `Gestures::record_ids` and `Gestures::take_fires` report; see
+    /// the KS-25 check of `engine::testing`.
+    #[cfg(test)]
+    pub(crate) fn gesture_record_ids(&self, out: &mut Vec<(u16, u64)>) {
+        self.gestures.record_ids(out);
+    }
+
+    /// The identities the gestures' fires consumed since the last call, in
+    /// the order their actions were pushed; see the KS-25 check of
+    /// `engine::testing`.
+    #[cfg(test)]
+    pub(crate) fn take_gesture_fires(&mut self, out: &mut Vec<(u16, u64)>) {
+        self.gestures.take_fires(out);
+    }
+
     /// Starts over for `reason` (roadmap item 2.3; KS-31).
     ///
     /// Every pending Tap, Hold, DoubleTap, chord and sequence is dropped, so
