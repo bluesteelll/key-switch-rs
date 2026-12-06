@@ -1462,6 +1462,70 @@ fn win_in_the_last_sequence_step_does_not_swallow_its_key_up() {
     .expect_passed();
 }
 
+#[test]
+fn a_rollover_key_does_not_complete_a_sequence() {
+    // KS-15: with F13 held, any key-down counted as the second step of
+    // ["F13", "F13"].
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("A")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("A")
+    .expect_passed()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn a_rollover_key_does_not_rearm_a_sequence() {
+    // KS-15: an unrelated key reset the pending entry and was counted as
+    // step 0 again, so F14 then completed the sequence.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "F14"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("A")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .up("A")
+    .expect_passed()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn a_modifier_pressed_after_a_step_does_not_start_the_sequence() {
+    // KS-15: a step was a subset test, so Ctrl pressed while X was held
+    // satisfied step 0 of ["Ctrl+X", "Ctrl+S"].
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+X", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("X")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("LCtrl")
+    .expect_passed()
+    .up("X")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
 // ---- Trigger key (KS-04) ----
 
 #[test]

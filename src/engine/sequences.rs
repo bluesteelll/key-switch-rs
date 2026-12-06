@@ -384,4 +384,57 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn sequence_completes_on_rollover_of_unrelated_key() {
+        // KS-15: a step was checked against the keys held, not against
+        // the key just pressed, so with F13 held any key-down completed
+        // ["F13", "F13"].
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_F13])];
+        state.on_key_down(
+            &held(&[VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+            t0,
+            18,
+        );
+        let outcome = state.on_key_down(
+            &held(&[VK_F13, VK_A]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+            t0 + ms(100),
+            19,
+        );
+        assert_eq!(outcome, SequenceOutcome::NotMatching);
+    }
+
+    #[test]
+    fn an_unrelated_key_does_not_rearm_a_pending_entry() {
+        // KS-15 again: the abort fell through to the step-0 test, which
+        // the held F13 satisfied, so an unrelated key re-armed the entry.
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_F14])];
+        state.on_key_down(
+            &held(&[VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+            t0,
+            20,
+        );
+        let outcome = state.on_key_down(
+            &held(&[VK_F13, VK_A]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+            t0 + ms(100),
+            21,
+        );
+        assert_eq!(outcome, SequenceOutcome::NotMatching);
+    }
 }
