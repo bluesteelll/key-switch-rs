@@ -286,6 +286,18 @@ impl ExecutorHandle {
     /// Posted after the job or the epoch it announces, so that a drain
     /// that missed them is followed by this wake. A lost or failed wake
     /// loses no job: it waits in the queue until the next one.
+    ///
+    /// No post can reach a thread that reuses this id (R-7, roadmap item
+    /// 3.4). Every post to the executor's thread runs on the main thread
+    /// before the executor is detached: `App::run` runs the main loop
+    /// (`main.run(hook)`), drops the main state, removes the hooks
+    /// (`hook.uninstall()`), drops the control window and stops the
+    /// watchdog before `AttachedExecutor::stop` detaches the executor
+    /// (`src/core/app.rs`). After a mid-session death the open join handle
+    /// (`join: Some(join)` in `Executor::start`) keeps the thread id
+    /// reserved, and a thread id is not reused while a handle to the thread
+    /// stays open: Raymond Chen, The Old New Thing, 2014-08-22,
+    /// https://devblogs.microsoft.com/oldnewthing/20140822-00/?p=173.
     fn wake(&self) {
         // SAFETY: PostThreadMessageW takes the thread id and the message by
         // value, reads no memory of ours and returns without waiting; WAKE
