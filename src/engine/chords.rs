@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 use super::KeyDown;
+use super::matching::chord_contains;
 use crate::core::windows_actions::BindAction;
 use crate::data::key_spec::KeySpec;
 
@@ -90,7 +91,7 @@ impl Chords {
         chord_keys: &[KeySpec],
         window: Duration,
     ) -> ChordOutcome {
-        if !chord_keys.iter().any(|key| key.accepts(key_down.vk)) {
+        if !chord_contains(chord_keys, key_down.vk) {
             return ChordOutcome::NotInChord;
         }
 

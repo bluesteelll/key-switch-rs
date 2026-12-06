@@ -358,6 +358,16 @@ minor version; such entries sit under **Changed** and start with
 
 ### Changed
 
+- The `when:` condition of a `sequence` or `chord` binding is asked only
+  once the key-down can change its shape (roadmap items 3.2 and 3.5): a
+  `chord` only for a key-down of one of its keys, a `sequence` only for a
+  trigger key of its first step or while an entry is pending, and neither
+  for a shape that this key-down has already fed. An unrelated key-down no
+  longer asks it, so a title condition no longer reads the foreground
+  window's title on the hook thread for such a key. A false `when:` still
+  changes nothing: the pending entry neither advances nor resets. Tests:
+  `engine::tests::a_sequence_and_a_chord_ask_nothing_of_the_foreground_for_an_unrelated_key`,
+  `engine::scenarios::a_false_when_neither_advances_nor_aborts_a_pending_sequence`.
 - **Breaking:** sequence steps match modifiers exactly, and
   `allow_extra_modifiers: true` is accepted on `sequence` bindings (owner
   decision, roadmap item 3.2). A step now matches like a `keys` binding on

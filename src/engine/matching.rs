@@ -67,6 +67,13 @@ pub(super) fn is_trigger_key(combo: &KeyCombination, pressed: VIRTUAL_KEY) -> bo
         .any(|key| key.accepts(pressed) && (key.modifier().is_none() || combo.is_modifier_only()))
 }
 
+/// Whether the key-down of `vk` belongs to a chord with `keys`: one of them
+/// accepts it, sided as the key specs are. A chord key is pressed, not held
+/// as a combination, so nothing else is compared.
+pub(super) fn chord_contains(keys: &[KeySpec], vk: VIRTUAL_KEY) -> bool {
+    keys.iter().any(|key| key.accepts(vk))
+}
+
 /// Whether `vk` is a modifier code that one of `combo`'s keys accepts.
 /// Sided, as the key specs are: `"LCtrl+S"` does not name `RCtrl`, and
 /// `"Ctrl+S"` names either.

@@ -199,9 +199,10 @@
 //!      suppression. A `MaskOnly` blocker (experimental) lets the key-down
 //!      through and, on a first key-down, asks for the menu mask key on
 //!      this event and on the next key event, whatever its key.
-//!    - `Sequence` and `Chord` check their `when:` first and ignore
-//!      repeats; any key-down that starts, advances or completes one is
-//!      suppressed, whichever `Combo` binding wins it.
+//!    - `Sequence` and `Chord` ignore repeats and ask their `when:` only
+//!      once the key-down can change their shape, and before it does; any
+//!      key-down that starts, advances or completes one is suppressed,
+//!      whichever `Combo` binding wins it.
 //! 5. A first key-down is suppressed if anything asked for it, and the key
 //!    is then marked blocked; a first key-down that passes is marked
 //!    passed. An auto-repeat continues its key-down (KS-06): it is
@@ -892,9 +893,13 @@ impl Engine {
                     }
                 }
                 BindingKind::Sequence { steps, max_gap } => {
-                    // The condition is checked before the feed, which
-                    // changes the sequence's state.
-                    if was_repeat || !binding.condition.evaluate(&foreground) {
+                    // The condition is asked only once this key-down can
+                    // change the shape, and before the feed, which changes
+                    // the sequence's state.
+                    if was_repeat || !self.sequences.would_consult(&key_down, steps) {
+                        continue;
+                    }
+                    if !binding.condition.evaluate(&foreground) {
                         continue;
                     }
                     // One number per consulted arm, as before: the shape
@@ -925,7 +930,12 @@ impl Engine {
                     }
                 }
                 BindingKind::Chord { keys, window } => {
-                    if was_repeat || !binding.condition.evaluate(&foreground) {
+                    // The condition is asked only for a key-down of one of
+                    // the chord's keys, and before the feed.
+                    if was_repeat || !matching::chord_contains(keys, key_down.vk) {
+                        continue;
+                    }
+                    if !binding.condition.evaluate(&foreground) {
                         continue;
                     }
                     let seq = self.ids.next_seq();

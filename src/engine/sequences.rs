@@ -29,7 +29,7 @@
 use std::time::{Duration, Instant};
 
 use super::KeyDown;
-use super::matching::{HeldKeys, combo_matches, names_modifier};
+use super::matching::{HeldKeys, combo_matches, is_trigger_key, names_modifier};
 // The engine's eleven modifier codes (`engine::modifiers`), not the
 // four families of `data::key_spec::ModifierSet`.
 use super::modifiers::ModifierSet;
@@ -88,6 +88,30 @@ impl Sequences {
         self.done.clear();
     }
 
+    /// Whether this key-down has already fed the shape `steps`: it completed
+    /// it, or it fed the entry waiting for it (known issue 19, rules 1 and 2).
+    fn already_fed(&self, key_down: &KeyDown, steps: &[KeyCombination]) -> bool {
+        self.done.iter().any(|p| p.steps == steps)
+            || self
+                .pending
+                .iter()
+                .any(|p| p.steps == steps && p.fed_event == key_down.event)
+    }
+
+    /// Whether this key-down could change a binding with `steps`, so that
+    /// the engine asks its `when:` only then: the key-down is a trigger key
+    /// of step 0, which may start the sequence, or an entry for the shape
+    /// waits, which it may advance, abort or leave waiting; and the shape
+    /// was not already fed by this key-down. Pure: nothing is mutated.
+    pub(super) fn would_consult(&self, key_down: &KeyDown, steps: &[KeyCombination]) -> bool {
+        if steps.is_empty() {
+            return false;
+        }
+        let may_change =
+            is_trigger_key(&steps[0], key_down.vk) || self.pending.iter().any(|p| p.steps == steps);
+        may_change && !self.already_fed(key_down, steps)
+    }
+
     /// Feeds one key-down to one Sequence binding. `held` are the keys held
     /// after the key-down. A step matches like a `keys` binding on its own
     /// key, with `allow_extra_modifiers` relaxing the exact-modifier rule.
@@ -107,12 +131,7 @@ impl Sequences {
         // One key-down feeds one shape once (known issue 19): a shape this
         // key-down has already completed or already fed is not fed again by
         // a second binding with the same steps.
-        if self.done.iter().any(|p| p.steps == steps)
-            || self
-                .pending
-                .iter()
-                .any(|p| p.steps == steps && p.fed_event == key_down.event)
-        {
+        if self.already_fed(key_down, steps) {
             return SequenceOutcome::NotMatching;
         }
 

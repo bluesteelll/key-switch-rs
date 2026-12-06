@@ -4092,6 +4092,39 @@ fn two_sequence_bindings_with_the_same_steps_fire_the_first_binding() {
 }
 
 #[test]
+fn a_false_when_neither_advances_nor_aborts_a_pending_sequence() {
+    // Roadmap item 3.2: the condition is asked only once the key-down can
+    // change the shape, and before any mutation, so a false one skips the
+    // binding and the pending entry neither advances nor resets
+    // (book/src/config/kinds.md, section 8.2 item 10).
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"], max_gap_ms: 500), action: SwitchLanguage, when: AppEquals("a.exe")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .foreground("b.exe", "t")
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .foreground("a.exe", "t")
+    .down("F14")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F14")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
 fn a_chord_bound_twice_fires_once() {
     // Known issue 19: the second binding re-armed an attempt with the
     // completing key, so a further chord key inside the window fired again.
