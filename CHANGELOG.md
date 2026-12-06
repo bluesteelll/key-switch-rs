@@ -1192,6 +1192,12 @@ minor version; such entries sit under **Changed** and start with
   `every_language_request_and_every_posted_message_goes_through_post_to_foreground`,
   `a_language_request_carries_its_direction_and_an_lparam_of_zero`,
   `platform::focus::tests::a_window_of_the_dialog_class_reads_as_a_dialog`.
+- A main-thread panic no longer leaves the keyboard hook installed while the
+  bounded stops run (roadmap item 3.4, FU-1). `App::run` holds a guard that
+  removes the three hooks when it leaves by any path, a panic included,
+  before the control window, the hook watchdog and the action executor are
+  dropped; without it every key event on the system waited for
+  `LowLevelHooksTimeout` while no thread pumped.
 
 ## [0.1.0] - 2026-05-20
 
