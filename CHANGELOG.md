@@ -342,9 +342,28 @@ minor version; such entries sit under **Changed** and start with
   `paste_load_errors_name_the_binding_and_never_the_text`,
   `paste_parse_errors_name_the_field`,
   `engine::scenarios::a_held_paste_hotkey_pastes_once_per_press_and_with_repeat_true_on_every_repeat`.
+- The fifty-binding hot-path bench of roadmap item 3.5: the rows R19, R19b,
+  R19c and R19w (the key path through the keyboard hook callback with fifty
+  bindings) and the evidence rows R19e (the engine alone, batch-timed),
+  R17f (one `GetForegroundWindow`) and R17p (one `PostMessageW` to the
+  bench's own message-only window). The R19 family gates on p99 at most
+  100 us.
+- Two counters for the budget of the hot path (roadmap item 3.5):
+  `callback_over_budget`, a keyboard callback of 100 us or more that ran no
+  action on the hook thread, and `callback_over_budget_with_action`, one
+  that ran the menu mask key or a fast action, whose own cost is inside the
+  measured time. Both are information, not warnings: a count is evidence,
+  not a verdict, and a callback the OS preempted counts in the first one
+  too.
 
 ### Changed
 
+- The counters line of `daemon.log` carries two more fields,
+  `callback_over_budget` and `callback_over_budget_with_action` (roadmap
+  item 3.5), and is written at `[INFO]` when one of them is the only count
+  that is not 0: neither warns. A minute with one over-budget callback now
+  writes a line, so the line appears on roughly a third of the minutes on
+  the owner's machine.
 - **Breaking:** the config loader enables ron's `unwrap_variant_newtypes` extension,
   which `Paste(text: ..., keys: ...)` needs (lane feat-clipboard-paste). An
   explicit `Some(...)` around the struct of `sequence:` or `chord:`
