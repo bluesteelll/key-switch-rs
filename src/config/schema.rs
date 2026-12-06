@@ -120,7 +120,7 @@ pub(crate) enum RawTrigger {
     DoubleTap(u64),
 }
 
-/// Vim/Emacs-style leader sequence. Used as `sequence: (steps: ["g", "g"])`
+/// Vim/Emacs-style leader sequence. Used as `sequence: (steps: ["F13", "F14"])`
 /// at the binding level (RON struct literal).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,7 +131,7 @@ pub(crate) struct SequenceSpec {
 }
 
 /// Simultaneous chord (all keys go down within a tight window).
-/// Used as `chord: (keys: ["j", "k"])` at the binding level.
+/// Used as `chord: (keys: ["F13", "F14"])` at the binding level.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChordSpec {

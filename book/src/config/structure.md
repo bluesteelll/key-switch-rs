@@ -5,7 +5,7 @@ The daemon reads one file: the first command-line argument, or `config.ron` next
 <a id="s2"></a>
 ## 2. File location, creation and reload
 
-Main files: [src/main.rs](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/main.rs), [src/config/loader.rs](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/loader.rs), [src/hook/config_watcher.rs](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/config_watcher.rs). Facts describe commit `f4c1fb6`, the merge of roadmap item 2.5 and the last change of the program's behaviour on `master`.
+Main files: [src/main.rs](https://github.com/bluesteelll/key-switch-rs/blob/00b68d9/src/main.rs), [src/config/loader.rs](https://github.com/bluesteelll/key-switch-rs/blob/00b68d9/src/config/loader.rs), [src/hook/config_watcher.rs](https://github.com/bluesteelll/key-switch-rs/blob/00b68d9/src/hook/config_watcher.rs). Facts describe commit `00b68d9`, the head of the lane `fix/sequence-chord-matching` (roadmap item 3.2) and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5.
 
 <a id="s2-1"></a>
 ### 2.1 Where the file is
