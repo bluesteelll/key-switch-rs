@@ -10,7 +10,9 @@
 //! exactly its own modifier families held, unless the binding sets
 //! `allow_extra_modifiers`. A pending sequence is identified by its
 //! steps, so bindings with the same steps but different actions share one
-//! slot (the action of the binding that started it fires).
+//! slot, and one key-down feeds that slot once: the first binding in check
+//! order that matches starts or advances it, and its action is the one that
+//! fires (known issue 19).
 //!
 //! Every start and every advance asks for an expiry timer at the new
 //! deadline, with a new number, so the previous step's timer goes stale;
@@ -43,11 +45,19 @@ struct PendingSequence {
     /// expiry timer carries; the engine stores it with
     /// [`Sequences::set_token`] once this module armed the entry.
     seq: u64,
+    /// The engine's number of the key-down that last fed this entry: a
+    /// second binding with the same steps must not feed it again in the
+    /// same key-down.
+    fed_event: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Sequences {
     pending: Vec<PendingSequence>,
+    /// The entries this key-down completed, moved here so that a later
+    /// binding with the same steps cannot start them again. Cleared at
+    /// every key-down.
+    done: Vec<PendingSequence>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +82,12 @@ impl Sequences {
         Self::default()
     }
 
+    /// A new key-down starts: what the previous one completed is forgotten,
+    /// so that no record outlives the key-down that filled it.
+    pub(super) fn begin_key_down(&mut self) {
+        self.done.clear();
+    }
+
     /// Feeds one key-down to one Sequence binding. `held` are the keys held
     /// after the key-down. A step matches like a `keys` binding on its own
     /// key, with `allow_extra_modifiers` relaxing the exact-modifier rule.
@@ -88,6 +104,18 @@ impl Sequences {
             return SequenceOutcome::NotMatching;
         }
 
+        // One key-down feeds one shape once (known issue 19): a shape this
+        // key-down has already completed or already fed is not fed again by
+        // a second binding with the same steps.
+        if self.done.iter().any(|p| p.steps == steps)
+            || self
+                .pending
+                .iter()
+                .any(|p| p.steps == steps && p.fed_event == key_down.event)
+        {
+            return SequenceOutcome::NotMatching;
+        }
+
         // Drop expired entries first: keeps the list short and lets a fresh
         // start match cleanly even if a stale pending entry was hanging.
         self.pending.retain(|p| p.expires_at > key_down.now);
@@ -101,12 +129,16 @@ impl Sequences {
                 let entry = &mut self.pending[index];
                 entry.next_step += 1;
                 entry.expires_at = key_down.now + max_gap;
+                entry.fed_event = key_down.event;
 
                 if entry.next_step == steps.len() {
-                    let done = self.pending.remove(index);
-                    return SequenceOutcome::Completed {
-                        action: done.action,
-                    };
+                    // The entry itself is kept, so that a later binding
+                    // with the same steps is refused in this key-down; only
+                    // its action leaves with the outcome.
+                    let mut done = self.pending.remove(index);
+                    let action = std::mem::replace(&mut done.action, BindAction::DoNothing);
+                    self.done.push(done);
+                    return SequenceOutcome::Completed { action };
                 }
                 return SequenceOutcome::Advanced {
                     due: entry.expires_at,
@@ -120,6 +152,7 @@ impl Sequences {
                 && ModifierSet::ALL.contains(key_down.vk)
                 && (names_modifier(&steps[next_step], key_down.vk) || allow_extra_modifiers)
             {
+                self.pending[index].fed_event = key_down.event;
                 return SequenceOutcome::Waiting;
             }
             // Mismatch: abort this pending entry. The code below then checks
@@ -144,6 +177,7 @@ impl Sequences {
                 action: action.clone(),
                 expires_at: due,
                 seq: 0,
+                fed_event: key_down.event,
             });
             let entry = self.pending.len() - 1;
             return SequenceOutcome::Advanced { due, entry };
@@ -175,6 +209,7 @@ impl Sequences {
 mod tests {
     use super::*;
     use crate::engine::keys::KeyState;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
     const GAP: Duration = Duration::from_millis(500);
@@ -196,9 +231,15 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// The key-down of `vk` at `now`.
+    /// The key-down of `vk` at `now`, with a number no other key-down of
+    /// any test has.
     fn down(vk: VIRTUAL_KEY, now: Instant) -> KeyDown {
-        KeyDown { vk, now }
+        static NEXT_EVENT: AtomicU64 = AtomicU64::new(1);
+        KeyDown {
+            vk,
+            now,
+            event: NEXT_EVENT.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     #[test]
@@ -601,8 +642,9 @@ mod tests {
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_F13]), combo(&[VK_F13])];
 
+        let first_down = down(VK_F13, t0);
         let first = state.on_key_down(
-            &down(VK_F13, t0),
+            &first_down,
             &held(&[VK_F13]),
             &BindAction::SwitchLanguage,
             &steps,
@@ -610,8 +652,9 @@ mod tests {
             false,
         );
         assert!(matches!(first, SequenceOutcome::Advanced { .. }));
+        // The second binding's feed of the same key-down.
         let second = state.on_key_down(
-            &down(VK_F13, t0),
+            &first_down,
             &held(&[VK_F13]),
             &BindAction::DoNothing,
             &steps,
@@ -620,6 +663,7 @@ mod tests {
         );
         assert_eq!(second, SequenceOutcome::NotMatching);
 
+        state.begin_key_down();
         let third = state.on_key_down(
             &down(VK_F13, t0 + ms(100)),
             &held(&[VK_F13]),

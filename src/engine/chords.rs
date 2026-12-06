@@ -40,11 +40,19 @@ struct PendingChord {
     /// the engine stores it with [`Chords::set_token`] once this module
     /// armed the entry.
     seq: u64,
+    /// The engine's number of the key-down that last fed this entry: a
+    /// second binding with the same chord keys must not feed it again in
+    /// the same key-down.
+    fed_event: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Chords {
     pending: Vec<PendingChord>,
+    /// The entries this key-down completed, moved here so that a later
+    /// binding with the same chord keys cannot start them again. Cleared
+    /// at every key-down.
+    done: Vec<PendingChord>,
 }
 
 /// What the engine should do after consulting the chord table.
@@ -68,6 +76,12 @@ impl Chords {
         Self::default()
     }
 
+    /// A new key-down starts: what the previous one completed is forgotten,
+    /// so that no record outlives the key-down that filled it.
+    pub(super) fn begin_key_down(&mut self) {
+        self.done.clear();
+    }
+
     /// Feeds one key-down to one Chord binding.
     pub(super) fn on_key_down(
         &mut self,
@@ -77,6 +91,21 @@ impl Chords {
         window: Duration,
     ) -> ChordOutcome {
         if !chord_keys.iter().any(|key| key.accepts(key_down.vk)) {
+            return ChordOutcome::NotInChord;
+        }
+
+        // One key-down feeds one shape once (known issue 19): a shape this
+        // key-down has already completed or already fed is not fed again by
+        // a second binding with the same chord keys.
+        if self
+            .done
+            .iter()
+            .any(|p| same_keys(&p.chord_keys, chord_keys))
+            || self
+                .pending
+                .iter()
+                .any(|p| same_keys(&p.chord_keys, chord_keys) && p.fed_event == key_down.event)
+        {
             return ChordOutcome::NotInChord;
         }
 
@@ -95,16 +124,20 @@ impl Chords {
             if !entry.seen.contains(&key_down.vk) {
                 entry.seen.push(key_down.vk);
             }
+            entry.fed_event = key_down.event;
 
             let complete = entry
                 .chord_keys
                 .iter()
                 .all(|key| entry.seen.iter().any(|&code| key.accepts(code)));
             if complete {
-                let done = self.pending.remove(index);
-                return ChordOutcome::Completed {
-                    action: done.action,
-                };
+                // The entry itself is kept, so that a later binding with
+                // the same chord keys is refused in this key-down; only
+                // its action leaves with the outcome.
+                let mut done = self.pending.remove(index);
+                let action = std::mem::replace(&mut done.action, BindAction::DoNothing);
+                self.done.push(done);
+                return ChordOutcome::Completed { action };
             }
             return ChordOutcome::Pending;
         }
@@ -118,6 +151,7 @@ impl Chords {
             action: action.clone(),
             expires_at: due,
             seq: 0,
+            fed_event: key_down.event,
         });
         let entry = self.pending.len() - 1;
         ChordOutcome::Started { due, entry }
@@ -150,6 +184,7 @@ fn same_keys(a: &[KeySpec], b: &[KeySpec]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
     const WINDOW: Duration = Duration::from_millis(50);
@@ -162,9 +197,15 @@ mod tests {
         keys.iter().copied().map(KeySpec::from).collect()
     }
 
-    /// The key-down of `vk` at `now`.
+    /// The key-down of `vk` at `now`, with a number no other key-down of
+    /// any test has.
     fn down(vk: VIRTUAL_KEY, now: Instant) -> KeyDown {
-        KeyDown { vk, now }
+        static NEXT_EVENT: AtomicU64 = AtomicU64::new(1);
+        KeyDown {
+            vk,
+            now,
+            event: NEXT_EVENT.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     #[test]
@@ -270,7 +311,9 @@ mod tests {
             WINDOW,
         );
         // Both chord keys consumed; a third press of J re-arms a fresh
-        // pending entry: chord state must not be sticky.
+        // pending entry: chord state must not be sticky. The third press
+        // is a new key-down, so what the second one completed is forgotten.
+        state.begin_key_down();
         let outcome = state.on_key_down(
             &down(VK_J, t0),
             &BindAction::DoNothing,

@@ -348,6 +348,8 @@ struct Ids {
     generation: u32,
     /// The `seq` of the latest arming, wrapping; never reset.
     last_seq: u64,
+    /// The number of the latest key-down, wrapping; never reset.
+    last_event: u64,
 }
 
 impl Ids {
@@ -355,6 +357,12 @@ impl Ids {
     fn next_seq(&mut self) -> u64 {
         self.last_seq = self.last_seq.wrapping_add(1);
         self.last_seq
+    }
+
+    /// A number no earlier key-down has.
+    fn next_event(&mut self) -> u64 {
+        self.last_event = self.last_event.wrapping_add(1);
+        self.last_event
     }
 
     /// The timer for the entry armed in `slot` as `seq`, due at `due`.
@@ -370,12 +378,15 @@ impl Ids {
     }
 }
 
-/// The key-down a shape module is asked about: the code of the event and
-/// the engine's clock at it.
+/// The key-down a shape module is asked about: the code of the event, the
+/// engine's clock at it and the engine's number of the key-down.
 #[derive(Clone, Copy, Debug)]
 struct KeyDown {
     vk: VIRTUAL_KEY,
     now: Instant,
+    /// The engine's number of this key-down, which tells a shape module
+    /// whether it has already been fed by it.
+    event: u64,
 }
 
 /// A timer the caller must start: call [`Engine::on_timer`] with `token`
@@ -783,7 +794,15 @@ impl Engine {
         let now = env.now();
         let was_repeat = self.keys.press(vk);
         let foreground = EnvForeground(env);
-        let key_down = KeyDown { vk, now };
+        let key_down = KeyDown {
+            vk,
+            now,
+            event: self.ids.next_event(),
+        };
+        // One key-down feeds one shape once (known issue 19): what it
+        // completes is forgotten at the next one.
+        self.sequences.begin_key_down();
+        self.chords.begin_key_down();
 
         // One `keys` binding, or its gesture group, acts on this key-down;
         // the others neither fire, arm nor ask for suppression (roadmap item

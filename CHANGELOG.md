@@ -829,6 +829,22 @@ minor version; such entries sit under **Changed** and start with
   the key lists of the two outcomes and the two marking loops are gone. Tests:
   `engine::scenarios::a_completed_chord_leaves_a_key_with_no_record_alone`,
   `engine::scenarios::a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat`.
+- Known issue 19 (roadmap item 3.2): one key-down feeds one sequence or
+  chord shape once. Two `sequence` bindings with the same steps shared one
+  pending entry, so with `["F13","F13"]` the second binding completed the
+  entry the first one had started and the action fired on a single press,
+  with `["F13","F14"]` the second binding's action ran instead of the
+  first one's, and a chord bound twice fired again for a further press of
+  one of its keys inside its window. Every key-down now carries a number,
+  a shape that this key-down has already started, advanced or completed is
+  not fed again, and the first binding in check order that matches runs its
+  action. Tests:
+  `engine::sequences::tests::two_bindings_with_the_same_steps_complete_once`,
+  `engine::scenarios::two_sequence_bindings_with_the_same_steps_fire_the_first_once`,
+  `engine::scenarios::two_sequence_bindings_with_the_same_steps_fire_the_first_binding`,
+  `engine::scenarios::a_chord_bound_twice_fires_once`,
+  `engine::scenarios::three_chord_bindings_fire_once_when_two_shapes_complete_in_one_key_down`,
+  `engine::scenarios::three_sequence_bindings_fire_once_when_two_shapes_complete_in_one_key_down`.
 - KS-01: `swch off` followed by `swch on` no longer leaves remapping dead.
   The keyboard and foreground hooks are installed once, on the daemon's
   main thread, and stay installed until it exits; they used to be removed

@@ -291,6 +291,7 @@ The following load without errors or warnings, although they are often mistakes 
 - an `Immediate` binding and a `Tap`, `Hold` or `DoubleTap` binding on the same keys and `when`, of which only the higher one ever acts ([§19](known-issues.md#s19) row 69); exact duplicates are warned about since `feat/one-winner` ([§18.6](#s18-6));
 - `block_original_combo` on actions that have no system combo, and on `sequence`/`chord` (the blocker is added);
 - `block_default` where it is ignored (`sequence`, `chord`);
+- two `sequence` bindings with the same steps and different `when` conditions, or two `chord` bindings with the same keys and different `when` conditions: one key-down feeds that shape once, so only the first binding whose `when` holds runs its action ([§8.3](kinds.md#s8-3), [§9.2](kinds.md#s9-2) item 8);
 - strings with accidentally valid escapes such as `"C:\temp"`.
 
 Unknown fields and timing values out of range used to load silently; since `1dfd80a` they are errors ([KS-22](../audit.md#ks-22), [KS-27](../audit.md#ks-27)).
