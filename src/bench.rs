@@ -162,7 +162,7 @@ use crate::core::constants::injected_sentinel;
 use crate::core::executor::testing::{FakeDesk, FakeRunner, leaked_counters};
 use crate::core::executor::{Executor, QUEUE_CAPACITY};
 use crate::core::windows_actions::BindAction;
-use crate::data::binding::Binding;
+use crate::data::binding::{Binding, BlockerMode};
 use crate::data::condition::Condition;
 use crate::data::key_combination::KeyCombination;
 use crate::data::paste::PasteSpec;
@@ -282,6 +282,203 @@ const GESTURE_CONFIG: &str = r#"( bindings: [
     (keys: "CapsLock", action: PressKey("LShift"), trigger: Hold(200)),
     (keys: "F13", action: DoNothing, trigger: Hold(300)),
 ] )"#;
+
+/// The fifty-binding config of roadmap item 3.5: the template's two, 20
+/// plain `keys` combos, 8 `keys` combos with a `when:`, 8 deferred
+/// gestures, 4 chords and 4 sequences, plus the four auto-blockers the
+/// bench appends in code (46 + 4 = 50).
+///
+/// No binding sets `block_original_combo`, so the loader adds no blocker
+/// of its own and reads no registry: the count is 50 on every machine.
+/// Every key is used by at most one binding and no binding matches a bare
+/// letter, so each row measures what it says: R19's unbound A, R19b's F5
+/// and R19c's F9 have one binding each.
+const BUDGET_CONFIG: &str = r#"( bindings: [
+    // 1-2: the template's two, without block_original_combo (the registry).
+    (keys: "CapsLock", action: SwitchLanguage),
+    (keys: "Shift+CapsLock", action: ToggleCapsLock),
+
+    // 3-22: 20 plain keys combos, letters with Ctrl/Alt/Shift/Win.
+    (keys: "Ctrl+A", action: DoNothing),
+    (keys: "Ctrl+B", action: DoNothing),
+    (keys: "Alt+C", action: DoNothing),
+    (keys: "Alt+D", action: DoNothing),
+    (keys: "Shift+E", action: DoNothing),
+    (keys: "Shift+F", action: DoNothing),
+    (keys: "Win+G", action: DoNothing),
+    (keys: "Win+H", action: DoNothing),
+    (keys: "Ctrl+Alt+I", action: DoNothing),
+    (keys: "Ctrl+Alt+J", action: DoNothing),
+    (keys: "Ctrl+Shift+K", action: DoNothing),
+    (keys: "Ctrl+Shift+L", action: DoNothing),
+    (keys: "Alt+Shift+M", action: DoNothing),
+    (keys: "Alt+Shift+N", action: DoNothing),
+    (keys: "Ctrl+Win+O", action: DoNothing),
+    (keys: "Ctrl+Win+P", action: DoNothing),
+    (keys: "Ctrl+Q", action: DoNothing),
+    (keys: "Alt+R", action: DoNothing),
+    (keys: "Shift+S", action: DoNothing),
+    (keys: "Win+T", action: DoNothing),
+
+    // 23-30: 8 keys combos with a when:.
+    (keys: "F1", action: DoNothing, when: AppEquals("no-such.exe")),
+    (keys: "F2", action: DoNothing, when: TitleContains("no-such-title")),
+    (keys: "F3", action: DoNothing, when: And([
+        AppEquals("no-such.exe"),
+        TitleContains("no-such-title"),
+    ])),
+    (keys: "F4", action: DoNothing, when: Or([
+        AppEquals("no-such.exe"),
+        TitleContains("no-such-title"),
+    ])),
+    (keys: "F5", action: DoNothing, when: Not(AppEquals("no-such.exe"))),
+    (keys: "F6", action: DoNothing, when: Not(TitleContains("no-such-title"))),
+    (keys: "F7", action: DoNothing, when: And([
+        AppEquals("no-such.exe"),
+        Not(TitleContains("no-such-title")),
+    ])),
+    (keys: "F8", action: DoNothing, when: Or([
+        AppEquals("no-such.exe"),
+        Not(TitleContains("no-such-title")),
+    ])),
+
+    // 31-38: 8 deferred gestures (Tap, Hold, DoubleTap).
+    (keys: "F17", action: DoNothing, trigger: Tap(200)),
+    (keys: "F18", action: DoNothing, trigger: Hold(200)),
+    (keys: "F19", action: DoNothing, trigger: DoubleTap(250)),
+    (keys: "F20", action: DoNothing, trigger: Tap(150)),
+    (keys: "F21", action: DoNothing, trigger: Hold(300)),
+    (keys: "F22", action: DoNothing, trigger: DoubleTap(200)),
+    (keys: "F23", action: DoNothing, trigger: Tap(250)),
+    (keys: "F24", action: DoNothing, trigger: Hold(250)),
+
+    // 39-42: 4 chords, no when:.
+    (chord: (keys: ["F9", "F10"], window_ms: 10000), action: DoNothing),
+    (chord: (keys: ["F11", "F12"], window_ms: 50), action: DoNothing),
+    (chord: (keys: ["F13", "F14"], window_ms: 50), action: DoNothing),
+    (chord: (keys: ["F15", "F16"], window_ms: 50), action: DoNothing),
+
+    // 43-46: 4 sequences, no when:.
+    (sequence: (steps: ["Ctrl+U", "Ctrl+V"], max_gap_ms: 500), action: DoNothing),
+    (sequence: (steps: ["Ctrl+W", "Ctrl+X"], max_gap_ms: 500), action: DoNothing),
+    (sequence: (steps: ["Ctrl+Y", "Ctrl+Z"], max_gap_ms: 500), action: DoNothing),
+    (sequence: (steps: ["Alt+U", "Alt+V"], max_gap_ms: 500), action: DoNothing),
+] )"#;
+
+/// The same fifty bindings with exactly four clauses added: a title
+/// condition on the first and the third chord and on the first and the
+/// third sequence. Those are the kinds whose `when:` is asked before
+/// their keys are compared, so the title is read on every key-down that
+/// is not a repeat; a `keys` binding's `when:` is asked only after its
+/// keys match, so it costs nothing on an unrelated key.
+const BUDGET_TITLE_CONFIG: &str = r#"( bindings: [
+    // 1-2: the template's two, without block_original_combo (the registry).
+    (keys: "CapsLock", action: SwitchLanguage),
+    (keys: "Shift+CapsLock", action: ToggleCapsLock),
+
+    // 3-22: 20 plain keys combos, letters with Ctrl/Alt/Shift/Win.
+    (keys: "Ctrl+A", action: DoNothing),
+    (keys: "Ctrl+B", action: DoNothing),
+    (keys: "Alt+C", action: DoNothing),
+    (keys: "Alt+D", action: DoNothing),
+    (keys: "Shift+E", action: DoNothing),
+    (keys: "Shift+F", action: DoNothing),
+    (keys: "Win+G", action: DoNothing),
+    (keys: "Win+H", action: DoNothing),
+    (keys: "Ctrl+Alt+I", action: DoNothing),
+    (keys: "Ctrl+Alt+J", action: DoNothing),
+    (keys: "Ctrl+Shift+K", action: DoNothing),
+    (keys: "Ctrl+Shift+L", action: DoNothing),
+    (keys: "Alt+Shift+M", action: DoNothing),
+    (keys: "Alt+Shift+N", action: DoNothing),
+    (keys: "Ctrl+Win+O", action: DoNothing),
+    (keys: "Ctrl+Win+P", action: DoNothing),
+    (keys: "Ctrl+Q", action: DoNothing),
+    (keys: "Alt+R", action: DoNothing),
+    (keys: "Shift+S", action: DoNothing),
+    (keys: "Win+T", action: DoNothing),
+
+    // 23-30: 8 keys combos with a when:.
+    (keys: "F1", action: DoNothing, when: AppEquals("no-such.exe")),
+    (keys: "F2", action: DoNothing, when: TitleContains("no-such-title")),
+    (keys: "F3", action: DoNothing, when: And([
+        AppEquals("no-such.exe"),
+        TitleContains("no-such-title"),
+    ])),
+    (keys: "F4", action: DoNothing, when: Or([
+        AppEquals("no-such.exe"),
+        TitleContains("no-such-title"),
+    ])),
+    (keys: "F5", action: DoNothing, when: Not(AppEquals("no-such.exe"))),
+    (keys: "F6", action: DoNothing, when: Not(TitleContains("no-such-title"))),
+    (keys: "F7", action: DoNothing, when: And([
+        AppEquals("no-such.exe"),
+        Not(TitleContains("no-such-title")),
+    ])),
+    (keys: "F8", action: DoNothing, when: Or([
+        AppEquals("no-such.exe"),
+        Not(TitleContains("no-such-title")),
+    ])),
+
+    // 31-38: 8 deferred gestures (Tap, Hold, DoubleTap).
+    (keys: "F17", action: DoNothing, trigger: Tap(200)),
+    (keys: "F18", action: DoNothing, trigger: Hold(200)),
+    (keys: "F19", action: DoNothing, trigger: DoubleTap(250)),
+    (keys: "F20", action: DoNothing, trigger: Tap(150)),
+    (keys: "F21", action: DoNothing, trigger: Hold(300)),
+    (keys: "F22", action: DoNothing, trigger: DoubleTap(200)),
+    (keys: "F23", action: DoNothing, trigger: Tap(250)),
+    (keys: "F24", action: DoNothing, trigger: Hold(250)),
+
+    // 39-42: 4 chords, the first and the third with a when:.
+    (chord: (keys: ["F9", "F10"], window_ms: 10000), action: DoNothing, when: TitleContains("no-such-title")),
+    (chord: (keys: ["F11", "F12"], window_ms: 50), action: DoNothing),
+    (chord: (keys: ["F13", "F14"], window_ms: 50), action: DoNothing, when: TitleContains("no-such-title")),
+    (chord: (keys: ["F15", "F16"], window_ms: 50), action: DoNothing),
+
+    // 43-46: 4 sequences, the first and the third with a when:.
+    (sequence: (steps: ["Ctrl+U", "Ctrl+V"], max_gap_ms: 500), action: DoNothing, when: TitleContains("no-such-title")),
+    (sequence: (steps: ["Ctrl+W", "Ctrl+X"], max_gap_ms: 500), action: DoNothing),
+    (sequence: (steps: ["Ctrl+Y", "Ctrl+Z"], max_gap_ms: 500), action: DoNothing, when: TitleContains("no-such-title")),
+    (sequence: (steps: ["Alt+U", "Alt+V"], max_gap_ms: 500), action: DoNothing),
+] )"#;
+
+/// The four auto-blockers the bench appends to the fifty-binding config.
+/// They are built in code, not read from a config: their hotkeys are
+/// Windows' own, and the loader's lookup of them would read the registry,
+/// so the config's shape would depend on the machine.
+fn budget_blockers() -> Vec<Binding> {
+    [
+        KeyCombination::from_keys([VK_CONTROL, VK_MENU, VK_DELETE]),
+        KeyCombination::from_keys([VK_MENU, VK_TAB]),
+        KeyCombination::from_keys([VK_CONTROL, VK_SHIFT, VK_ESCAPE]),
+        KeyCombination::from_keys([VK_CONTROL, VK_ESCAPE]),
+    ]
+    .into_iter()
+    .map(|hotkey| Binding::new_auto_blocker(hotkey, BlockerMode::Swallow))
+    .collect()
+}
+
+/// The fifty bindings of the budget config, in the order the engine visits
+/// them: the file's own bindings, then the four auto-blockers, sorted by
+/// specificity.
+fn budget_bindings() -> Vec<Binding> {
+    budget_bindings_of(BUDGET_CONFIG)
+}
+
+/// The fifty bindings of the budget config with the four title conditions.
+fn budget_title_bindings() -> Vec<Binding> {
+    budget_bindings_of(BUDGET_TITLE_CONFIG)
+}
+
+/// The fifty bindings of `ron`: the file's own, then the four
+/// auto-blockers, sorted by specificity.
+fn budget_bindings_of(ron: &str) -> Vec<Binding> {
+    let mut bindings = from_ron_str(ron).expect("invariant: the bench configs load");
+    bindings.extend(budget_blockers());
+    sort_by_specificity(&mut bindings);
+    bindings
+}
 
 /// The events of typing `text` once, with the left Shift for capitals, and
 /// the clock step before each.
