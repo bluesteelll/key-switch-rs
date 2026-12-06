@@ -889,12 +889,19 @@ event that found the daemon's decision state in use and passed undecided
 or more after its key event or a main thread 17 ms or more away from its
 messages (`hook_late`, after which the main thread reads the modifiers
 again; roadmap item 2.5). The executor counts a `Paste` action it dropped
-because another one waited (`paste_dropped`). It also records how long its longest callback ran. While a count
+because another one waited (`paste_dropped`). The daemon also counts the
+callbacks that ran 100 us or more, the budget of the hot path
+(roadmap item 3.5): `callback_over_budget` for a callback that ran no
+action on the hook thread, `callback_over_budget_with_action` for one that
+ran the menu mask key or a fast action. Neither warns: a count is
+evidence, not a verdict, and a callback the OS preempted counts in the
+first one too. It also records how long its longest callback ran. While a count
 is not 0, or that callback took 5 ms or more, one
 `[WARN] counters since the last report: ...` line every minute and at exit
 gives all of them, ending with `longest_callback_us=<microseconds>`; the
-line is `[INFO]` when `hook_late` is its only count that is not 0 and no
-callback took 5 ms or more.
+line is `[INFO]` when only counts that do not warn (`hook_late`,
+`callback_over_budget` and `callback_over_budget_with_action`) are not 0 and
+no callback took 5 ms or more.
 
 At 1 MiB, `daemon.log` becomes `daemon.1.log`, the previous `daemon.1.log`
 becomes `daemon.2.log`, and the oldest file is deleted: three files, about

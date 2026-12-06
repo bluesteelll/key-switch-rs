@@ -43,8 +43,12 @@
 //!    long, may have let Windows time out the calls of the key events
 //!    behind it, so the main thread reads the modifiers again; it counts
 //!    `hook_late`, and never logs here;
-//! 9. returns `LRESULT(1)` if the decision suppresses the event, and
-//!    `CallNextHookEx` otherwise.
+//! 9. counts a callback of 100 us or more, the budget of the hot path
+//!    (roadmap item 3.5), in `callback_over_budget` or
+//!    `callback_over_budget_with_action`: one comparison per callback and
+//!    one atomic RMW only for a callback that passed the budget;
+//! 10. returns `LRESULT(1)` if the decision suppresses the event, and
+//!     `CallNextHookEx` otherwise.
 //!
 //! In debug builds only, `KS_DEBUG_HOOK_HOLD` set to a key name at startup
 //! makes the callback hold 1.5 s at each key-down of that key, after the
@@ -301,7 +305,11 @@ fn track_injected(hook: &KeyboardHook, wparam: WPARAM, vk_code: u32) {
 /// order (see [`dispatch`]). The mask belongs to the event being decided, so
 /// it goes ahead of every key an action sends. Runs in the hook callback and
 /// in the main loop's timer drain.
-pub(super) fn carry_out(hook: &KeyboardHook, decision: Decision) {
+///
+/// Whether an action ran on this thread: the menu mask key or a fast
+/// action. A slow action is queued for the executor and runs there, so it
+/// does not count (roadmap item 3.5).
+pub(super) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
     // Destructured without `..`: a new field of `Decision` does not compile
     // until it is carried out here. `suppress` is the callback's to act on;
     // `timers` were started under the borrow that decided the event or the
@@ -312,24 +320,36 @@ pub(super) fn carry_out(hook: &KeyboardHook, decision: Decision) {
         timers: _,
         mask,
     } = decision;
+    let mut ran_action = false;
     if mask {
         send_menu_mask();
+        ran_action = true;
     }
     for action in fire {
-        dispatch(hook, action);
+        if dispatch(hook, action) {
+            ran_action = true;
+        }
     }
+    ran_action
 }
 
 /// Runs a fast action here, or queues a slow one for the action executor
 /// with the window a macro acts on. Neither waits: a queue that is full or
 /// an executor that has stopped is counted by `submit`, and `Closed` means
 /// no executor is attached, at startup or exit.
-fn dispatch(hook: &KeyboardHook, action: BindAction) {
+///
+/// Whether a fast action ran here: a slow one is queued for the executor
+/// and runs there, so it does not count (roadmap item 3.5).
+fn dispatch(hook: &KeyboardHook, action: BindAction) -> bool {
     match action.as_fast() {
-        Some(fast) => fast.run(),
+        Some(fast) => {
+            fast.run();
+            true
+        }
         None => {
             let target = TargetWindow::for_action(&action);
             let _ = hook.submit(action, target);
+            false
         }
     }
 }
@@ -428,16 +448,26 @@ pub(crate) unsafe extern "system" fn keyboard_hook_callback(
     let injected = event.flags.contains(LLKHF_INJECTED);
     #[cfg(debug_assertions)]
     crate::hook::debug_hold::hold_if_asked(wparam, event.vkCode);
-    let suppress = match decide_event(hook, wparam, event.vkCode, event.dwExtraInfo) {
+    let (suppress, ran_action) = match decide_event(hook, wparam, event.vkCode, event.dwExtraInfo) {
         Some(decision) => {
             let suppress = decision.suppress;
-            carry_out(hook, decision);
-            suppress
+            let ran_action = carry_out(hook, decision);
+            (suppress, ran_action)
         }
-        None => false,
+        None => (false, false),
     };
     let ran = started.elapsed();
     counters::record_callback(ran);
+    // The budget of the hot path (roadmap item 3.5): one comparison per
+    // callback, on the run time already computed, and one atomic RMW only
+    // for a callback that passed the budget.
+    if counters::over_budget(ran) {
+        counters::bump(if ran_action {
+            Counter::CallbackOverBudgetWithAction
+        } else {
+            Counter::CallbackOverBudget
+        });
+    }
     // An injected event's stamp is its injector's own unless it passed 0
     // (KEYBDINPUT), so only its run time counts.
     let age = if injected {
@@ -1744,5 +1774,136 @@ mod tests {
     #[ignore = "manual: injects vk 0xE8 down and up into the live input stream; run it with --ignored while Notepad has focus and check that it passes and nothing is typed and no menu opens"]
     fn the_menu_mask_key_is_inserted_into_the_input_stream() {
         assert_eq!(inject_menu_mask(), 2);
+    }
+
+    /// How many bindings a callback walks to be slower than the 100 us
+    /// budget of roadmap item 3.5. Every one of them is a combo of two
+    /// keys that the pressed key is not, so the walk compares a key each
+    /// and asks Windows for no key state.
+    const SLOW_BINDINGS: usize = 100_000;
+
+    /// `count` combos that no pressed key matches, so that a callback over
+    /// them spends its time in the engine's walk.
+    fn slow_bindings(count: usize) -> Vec<Binding> {
+        (0..count)
+            .map(|_| {
+                Binding::new(
+                    KeyCombination::from_keys([VK_F13, VK_F14]),
+                    BindAction::DoNothing,
+                )
+                .with_allow_extra_modifiers(true)
+            })
+            .collect()
+    }
+
+    /// Clears the process-wide hook's bindings when dropped, also on
+    /// unwind, so that a failed test leaves no long list behind.
+    struct NoBindingsAtEnd;
+
+    impl Drop for NoBindingsAtEnd {
+        fn drop(&mut self) {
+            get_hook().update_bindings(Vec::new());
+        }
+    }
+
+    #[test]
+    fn an_over_budget_callback_is_counted_by_whether_it_ran_an_action() {
+        // Roadmap item 3.5: the two counters split the over-budget
+        // callbacks by whether the callback ran an action on its own
+        // thread. A count in `callback_over_budget` is a slow decision
+        // path, a count in `callback_over_budget_with_action` a slow
+        // action. The callback reads the process-wide hook, hence
+        // `GLOBAL_HOOK`: every test that calls the callback holds it, so
+        // the two counts below are this test's own.
+        let _global = GLOBAL_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _main = MainThread::new().expect("the main thread is set up");
+        let _on_at_end = RemappingOnAtEnd;
+        let _no_bindings = NoBindingsAtEnd;
+        let a = u32::from(VK_A.0);
+
+        // The A key is unbound: the callback decides nothing and runs no
+        // action.
+        get_hook().update_bindings(slow_bindings(SLOW_BINDINGS));
+        let over_before = counters::COUNTERS.get(Counter::CallbackOverBudget);
+        let with_before = counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction);
+        let begun = Instant::now();
+        call_keyboard_callback(a, WM_KEYDOWN);
+        let ran = begun.elapsed();
+        assert!(
+            ran >= counters::CALLBACK_BUDGET,
+            "the callback must be over the budget for this test to mean anything: {ran:?}"
+        );
+        // The key-up, so that the next key-down is a press and not a repeat.
+        call_keyboard_callback(a, WM_KEYUP);
+        assert!(
+            counters::COUNTERS.get(Counter::CallbackOverBudget) > over_before,
+            "a callback that ran no action is counted in callback_over_budget"
+        );
+        assert_eq!(
+            counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction),
+            with_before,
+            "a callback that ran no action is not counted in callback_over_budget_with_action"
+        );
+
+        // The A key is bound to a fast action, which the callback runs on
+        // its own thread.
+        let mut bindings = slow_bindings(SLOW_BINDINGS);
+        bindings.push(
+            Binding::new(KeyCombination::new(VK_A), BindAction::DoNothing)
+                .with_allow_extra_modifiers(true),
+        );
+        get_hook().update_bindings(bindings);
+        let over_before = counters::COUNTERS.get(Counter::CallbackOverBudget);
+        let with_before = counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction);
+        let begun = Instant::now();
+        call_keyboard_callback(a, WM_KEYDOWN);
+        let ran = begun.elapsed();
+        assert!(
+            ran >= counters::CALLBACK_BUDGET,
+            "the callback must be over the budget for this test to mean anything: {ran:?}"
+        );
+        call_keyboard_callback(a, WM_KEYUP);
+        assert!(
+            counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction) > with_before,
+            "a callback that ran an action is counted in callback_over_budget_with_action"
+        );
+        assert_eq!(
+            counters::COUNTERS.get(Counter::CallbackOverBudget),
+            over_before,
+            "a callback that ran an action is not counted in callback_over_budget"
+        );
+
+        // A callback inside the budget is not counted at all: the counter
+        // is for the callbacks that passed it, and the hook path pays
+        // one atomic RMW only for those. A callback the OS preempted is
+        // over the budget for real, so the check is made only for a
+        // callback that stayed inside it; on a loaded machine the first
+        // attempt can be preempted, and the next one decides.
+        get_hook().update_bindings(Vec::new());
+        let mut inside = false;
+        for _ in 0..3 {
+            let over_before = counters::COUNTERS.get(Counter::CallbackOverBudget);
+            let with_before = counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction);
+            let begun = Instant::now();
+            call_keyboard_callback(a, WM_KEYDOWN);
+            let ran = begun.elapsed();
+            call_keyboard_callback(a, WM_KEYUP);
+            if ran >= counters::CALLBACK_BUDGET {
+                continue;
+            }
+            assert_eq!(
+                counters::COUNTERS.get(Counter::CallbackOverBudget),
+                over_before,
+                "a callback inside the budget is not counted in callback_over_budget"
+            );
+            assert_eq!(
+                counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction),
+                with_before,
+                "a callback inside the budget is not counted in callback_over_budget_with_action"
+            );
+            inside = true;
+            break;
+        }
+        assert!(inside, "no callback inside the budget in three tries");
     }
 }

@@ -774,6 +774,17 @@ impl MainThread {
         let _ = with_main(|main| main.foreground.resync());
     }
 
+    /// The title of the foreground window, read now through the cache the
+    /// engine's `when:` conditions ask (roadmap item 3.5): the same
+    /// source the engine reads, so that a probe and the engine cannot
+    /// disagree about the title. `None` with no main state, with no
+    /// foreground window, for a window of this process, or for a window
+    /// without a title. The bench's title probe is the only reader.
+    #[cfg(test)]
+    pub(crate) fn foreground_title(&self) -> Option<String> {
+        with_main(|main| main.foreground.read_title()).flatten()
+    }
+
     /// Runs the main loop (see the module docs) until `WM_QUIT`, carrying
     /// out every decision on `hook`. An error if the wait fails; the caller
     /// then removes the hooks.
@@ -850,7 +861,9 @@ impl MainThread {
                 busy = true;
             }
             while let Some(decision) = with_main(take_due_timer).flatten() {
-                carry_out(hook, decision);
+                // Not a hook callback: the main thread's timer drain is not
+                // counted in the over-budget counters.
+                let _ = carry_out(hook, decision);
                 busy = true;
             }
             if !busy {
