@@ -2185,6 +2185,42 @@ mod tests {
         assert!(took < ms(100), "the request waited {took:?}");
     }
 
+    #[test]
+    fn a_request_to_a_full_queue_is_busy() {
+        // The main thread's queue holds `REQUEST_CAPACITY` requests; the
+        // next one is refused at once with `Busy` instead of waiting.
+        let main = MainThread::new().expect("the main thread is set up");
+        let handle = main.handle();
+        for _ in 0..REQUEST_CAPACITY {
+            handle
+                .request_reinstall(reinstall_request(0))
+                .expect("the queue takes the request");
+        }
+        assert_eq!(
+            handle.request_reinstall(reinstall_request(0)).err(),
+            Some(MainThreadError::Busy),
+            "a full queue refuses the next request"
+        );
+    }
+
+    #[test]
+    fn a_request_that_nobody_answers_times_out() {
+        // Nobody runs the main loop, so the request stays queued and the
+        // handle gives up after `REPLY_TIMEOUT`.
+        let main = MainThread::new().expect("the main thread is set up");
+        let handle = main.handle();
+        let begun = Instant::now();
+        assert_eq!(
+            handle.set_enabled(false),
+            Err(MainThreadError::NoAnswer),
+            "a request nobody answers times out"
+        );
+        assert!(
+            begun.elapsed() >= REPLY_TIMEOUT,
+            "the answer was waited for"
+        );
+    }
+
     /// A reinstall request of a watchdog that read `seen` on the heartbeat.
     fn reinstall_request(seen: u64) -> ReinstallRequest {
         ReinstallRequest {
