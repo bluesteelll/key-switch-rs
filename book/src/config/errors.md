@@ -292,6 +292,7 @@ The following load without errors or warnings, although they are often mistakes 
 - `block_original_combo` on actions that have no system combo, and on `sequence`/`chord` (the blocker is added);
 - `block_default` where it is ignored (`sequence`, `chord`);
 - two `sequence` bindings with the same steps and different `when` conditions, or two `chord` bindings with the same keys and different `when` conditions: one key-down feeds that shape once, so only the first binding whose `when` holds runs its action ([§8.3](kinds.md#s8-3), [§9.2](kinds.md#s9-2) item 8);
+- two `sequence` bindings with the same steps and different `allow_extra_modifiers`: the duplicate rule compares the flag for every kind, so they are not duplicates and load without a warning, and they still share one pending entry keyed by steps ([§8.3](kinds.md#s8-3)). The second binding is consulted only for a key-down the first one did not feed; when the first binding's abort removes the shared entry, the second is not consulted for a key-down that is not a trigger key of step 0, so its action does not run for that sequence;
 - strings with accidentally valid escapes such as `"C:\temp"`.
 
 Unknown fields and timing values out of range used to load silently; since `1dfd80a` they are errors ([KS-22](../audit.md#ks-22), [KS-27](../audit.md#ks-27)).
