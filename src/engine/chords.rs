@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
+use super::KeyDown;
 use crate::core::windows_actions::BindAction;
 use crate::data::key_spec::KeySpec;
 
@@ -37,7 +38,9 @@ struct PendingChord {
     seen: Vec<VIRTUAL_KEY>,
     action: BindAction,
     expires_at: Instant,
-    /// The engine's number of the arming, which its expiry timer carries.
+    /// The engine's number of the arming, which its expiry timer carries;
+    /// the engine stores it with [`Chords::set_token`] once this module
+    /// armed the entry.
     seq: u64,
 }
 
@@ -54,8 +57,10 @@ pub(super) enum ChordOutcome {
     /// The key is part of a chord that is still incomplete: suppress it.
     Pending,
     /// The key starts a chord: suppress it, and start its expiry timer, due
-    /// at the end of the window.
-    Started { due: Instant },
+    /// at the end of the window. `entry` is the index of the entry in
+    /// `pending`, whose number the engine stores with
+    /// [`Chords::set_token`].
+    Started { due: Instant, entry: usize },
     /// The chord just completed: suppress the key, fire `action` and
     /// suppress the key-ups of the keys in `keys`, the codes pressed for it,
     /// that are still held and whose key-down did not pass.
@@ -67,24 +72,21 @@ impl Chords {
         Self::default()
     }
 
-    /// Feeds one key-down to one Chord binding. `seq` is the engine's number
-    /// for an entry this key-down starts.
+    /// Feeds one key-down to one Chord binding.
     pub(super) fn on_key_down(
         &mut self,
-        vk: VIRTUAL_KEY,
+        key_down: &KeyDown,
         action: &BindAction,
         chord_keys: &[KeySpec],
         window: Duration,
-        now: Instant,
-        seq: u64,
     ) -> ChordOutcome {
-        if !chord_keys.iter().any(|key| key.accepts(vk)) {
+        if !chord_keys.iter().any(|key| key.accepts(key_down.vk)) {
             return ChordOutcome::NotInChord;
         }
 
         // Drop expired entries. Cheap enough to do every event; keeps the
         // list bounded by the number of chords currently in progress.
-        self.pending.retain(|p| p.expires_at > now);
+        self.pending.retain(|p| p.expires_at > key_down.now);
 
         // Look for a pending entry for the same key set, so two bindings
         // that list the same keys in different orders share it.
@@ -94,8 +96,8 @@ impl Chords {
             .position(|p| same_keys(&p.chord_keys, chord_keys))
         {
             let entry = &mut self.pending[index];
-            if !entry.seen.contains(&vk) {
-                entry.seen.push(vk);
+            if !entry.seen.contains(&key_down.vk) {
+                entry.seen.push(key_down.vk);
             }
 
             let complete = entry
@@ -114,15 +116,23 @@ impl Chords {
 
         // No pending entry: start a fresh one with this key as the first
         // seen key. Lifetime = the chord window from this moment.
-        let due = now + window;
+        let due = key_down.now + window;
         self.pending.push(PendingChord {
             chord_keys: chord_keys.to_vec(),
-            seen: vec![vk],
+            seen: vec![key_down.vk],
             action: action.clone(),
             expires_at: due,
-            seq,
+            seq: 0,
         });
-        ChordOutcome::Started { due }
+        let entry = self.pending.len() - 1;
+        ChordOutcome::Started { due, entry }
+    }
+
+    /// Stores the engine's number of the entry at `entry`, which this module
+    /// armed: its expiry timer carries it, and `expire` removes that entry
+    /// and no other.
+    pub(super) fn set_token(&mut self, entry: usize, seq: u64) {
+        self.pending[entry].seq = seq;
     }
 
     /// The expiry timer of the entry armed as `seq` is due: the entry goes.
@@ -157,16 +167,19 @@ mod tests {
         keys.iter().copied().map(KeySpec::from).collect()
     }
 
+    /// The key-down of `vk` at `now`.
+    fn down(vk: VIRTUAL_KEY, now: Instant) -> KeyDown {
+        KeyDown { vk, now }
+    }
+
     #[test]
     fn vk_not_in_chord_returns_not_in_chord() {
         let mut state = Chords::new();
         let outcome = state.on_key_down(
-            VK_A,
+            &down(VK_A, Instant::now()),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            Instant::now(),
-            1,
         );
         assert_eq!(outcome, ChordOutcome::NotInChord);
     }
@@ -176,14 +189,19 @@ mod tests {
         let mut state = Chords::new();
         let now = Instant::now();
         let outcome = state.on_key_down(
-            VK_J,
+            &down(VK_J, now),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            now,
-            2,
         );
-        assert_eq!(outcome, ChordOutcome::Started { due: now + WINDOW });
+        match outcome {
+            ChordOutcome::Started { due, entry } => {
+                assert_eq!(due, now + WINDOW);
+                // The engine stores the number of the entry it armed.
+                state.set_token(entry, 2);
+            }
+            other => panic!("expected a start, got {other:?}"),
+        }
         assert!(state.is_live(2), "it waits for its expiry timer");
         state.expire(2);
         assert!(!state.is_live(2), "the timer drops it");
@@ -194,20 +212,16 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Chords::new();
         state.on_key_down(
-            VK_J,
+            &down(VK_J, t0),
             &BindAction::SwitchLanguage,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            3,
         );
         let outcome = state.on_key_down(
-            VK_K,
+            &down(VK_K, t0 + ms(49)),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0 + ms(49),
-            4,
         );
         assert_eq!(
             outcome,
@@ -224,28 +238,25 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Chords::new();
         state.on_key_down(
-            VK_J,
+            &down(VK_J, t0),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            5,
         );
         let outcome = state.on_key_down(
-            VK_K,
+            &down(VK_K, t0 + WINDOW),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0 + WINDOW,
-            6,
         );
-        assert_eq!(
-            outcome,
-            ChordOutcome::Started {
-                due: t0 + WINDOW + WINDOW
-            },
-            "a new entry with a window of its own"
-        );
+        match outcome {
+            ChordOutcome::Started { due, .. } => assert_eq!(
+                due,
+                t0 + WINDOW + WINDOW,
+                "a new entry with a window of its own"
+            ),
+            other => panic!("expected a start, got {other:?}"),
+        }
     }
 
     #[test]
@@ -253,32 +264,29 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Chords::new();
         state.on_key_down(
-            VK_J,
+            &down(VK_J, t0),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            7,
         );
         state.on_key_down(
-            VK_K,
+            &down(VK_K, t0),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            8,
         );
         // Both chord keys consumed; a third press of J re-arms a fresh
         // pending entry: chord state must not be sticky.
         let outcome = state.on_key_down(
-            VK_J,
+            &down(VK_J, t0),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            9,
         );
-        assert_eq!(outcome, ChordOutcome::Started { due: t0 + WINDOW });
+        match outcome {
+            ChordOutcome::Started { due, .. } => assert_eq!(due, t0 + WINDOW),
+            other => panic!("expected a start, got {other:?}"),
+        }
     }
 
     #[test]
@@ -288,20 +296,16 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Chords::new();
         state.on_key_down(
-            VK_J,
+            &down(VK_J, t0),
             &BindAction::DoNothing,
             &specs(&[VK_K, VK_J]),
             WINDOW,
-            t0,
-            10,
         );
         let outcome = state.on_key_down(
-            VK_K,
+            &down(VK_K, t0),
             &BindAction::DoNothing,
             &specs(&[VK_J, VK_K]),
             WINDOW,
-            t0,
-            11,
         );
         assert!(matches!(outcome, ChordOutcome::Completed { .. }));
     }
@@ -312,9 +316,13 @@ mod tests {
         for shift in [VK_LSHIFT, VK_RSHIFT] {
             let t0 = Instant::now();
             let mut state = Chords::new();
-            let first = state.on_key_down(shift, &BindAction::DoNothing, &keys, WINDOW, t0, 12);
-            assert_eq!(first, ChordOutcome::Started { due: t0 + WINDOW });
-            let second = state.on_key_down(VK_SPACE, &BindAction::DoNothing, &keys, WINDOW, t0, 13);
+            let first = state.on_key_down(&down(shift, t0), &BindAction::DoNothing, &keys, WINDOW);
+            match first {
+                ChordOutcome::Started { due, .. } => assert_eq!(due, t0 + WINDOW),
+                other => panic!("expected a start, got {other:?}"),
+            }
+            let second =
+                state.on_key_down(&down(VK_SPACE, t0), &BindAction::DoNothing, &keys, WINDOW);
             assert!(
                 matches!(second, ChordOutcome::Completed { .. }),
                 "{shift:?}"
@@ -324,12 +332,10 @@ mod tests {
         let mut state = Chords::new();
         let left_only = specs(&[VK_LSHIFT, VK_SPACE]);
         let outcome = state.on_key_down(
-            VK_RSHIFT,
+            &down(VK_RSHIFT, Instant::now()),
             &BindAction::DoNothing,
             &left_only,
             WINDOW,
-            Instant::now(),
-            14,
         );
         assert_eq!(outcome, ChordOutcome::NotInChord);
     }
@@ -340,14 +346,12 @@ mod tests {
         let keys = specs(&[VK_SHIFT, VK_SPACE]);
         let mut state = Chords::new();
         state.on_key_down(
-            VK_RSHIFT,
+            &down(VK_RSHIFT, t0),
             &BindAction::SwitchLanguage,
             &keys,
             WINDOW,
-            t0,
-            15,
         );
-        let outcome = state.on_key_down(VK_SPACE, &BindAction::DoNothing, &keys, WINDOW, t0, 16);
+        let outcome = state.on_key_down(&down(VK_SPACE, t0), &BindAction::DoNothing, &keys, WINDOW);
         assert_eq!(
             outcome,
             ChordOutcome::Completed {

@@ -1526,6 +1526,57 @@ fn a_modifier_pressed_after_a_step_does_not_start_the_sequence() {
     .expect_passed()
     .expect_total_fired(&[]);
 }
+
+#[test]
+fn two_chords_with_different_windows_keep_their_own_deadline() {
+    // A pin, not a red: the timer token identifies one entry, so the 50 ms
+    // timer of ["J", "K"] expires only its own entry and the 2000 ms one
+    // stays armed.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"], window_ms: 50), action: SwitchLanguage),
+            (chord: (keys: ["J", "L"], window_ms: 2000), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .advance_ms_stalled(60)
+    .advance_ms(0)
+    .down("L")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::ToggleCapsLock])
+    .up("L")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::ToggleCapsLock]);
+}
+
+#[test]
+fn two_sequences_with_different_gaps_keep_their_own_deadline() {
+    // A pin, not a red: the same shape for two sequences of one table.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"], max_gap_ms: 200), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F15"], max_gap_ms: 2000), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .advance_ms_stalled(300)
+    .advance_ms(0)
+    .down("F15")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::ToggleCapsLock])
+    .up("F15")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::ToggleCapsLock]);
+}
+
 // ---- Trigger key (KS-04) ----
 
 #[test]

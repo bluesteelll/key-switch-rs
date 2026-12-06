@@ -4,8 +4,9 @@
 //!
 //! The engine feeds every non-repeat key-down to [`Sequences::on_key_down`]
 //! once per Sequence binding, together with the held keys. A step matches
-//! when all of its keys are held, each on its side (`"Shift"` either Shift
-//! key, `"LShift"` the left one). A pending sequence is identified by its
+//! only on a key-down of one of its own trigger keys, and only when all of
+//! its keys are held, each on its side (`"Shift"` either Shift key,
+//! `"LShift"` the left one). A pending sequence is identified by its
 //! steps, so bindings with the same steps but different actions share one
 //! slot (the action of the binding that started it fires).
 //!
@@ -24,7 +25,8 @@
 
 use std::time::{Duration, Instant};
 
-use super::matching::{HeldKeys, keys_down};
+use super::KeyDown;
+use super::matching::{HeldKeys, is_trigger_key, keys_down};
 use crate::core::windows_actions::BindAction;
 use crate::data::key_combination::KeyCombination;
 use crate::data::key_spec::KeySpec;
@@ -35,7 +37,8 @@ struct PendingSequence {
     action: BindAction,
     expires_at: Instant,
     /// The engine's number of the latest start or advance, which its
-    /// expiry timer carries.
+    /// expiry timer carries; the engine stores it with
+    /// [`Sequences::set_token`] once this module armed the entry.
     seq: u64,
 }
 
@@ -49,8 +52,10 @@ pub(super) enum SequenceOutcome {
     /// This key-down does not match the binding's first (or current) step.
     NotMatching,
     /// The sequence started or advanced: suppress the key-down, and start
-    /// its expiry timer, due at the new deadline.
-    Advanced { due: Instant },
+    /// its expiry timer, due at the new deadline. `entry` is the index of
+    /// the entry in `pending`, whose number the engine stores with
+    /// [`Sequences::set_token`].
+    Advanced { due: Instant, entry: usize },
     /// The sequence completed: suppress the key-down, fire `action` and
     /// suppress the key-ups of the keys in `last_step_keys` that are held
     /// and whose key-down did not pass.
@@ -66,16 +71,14 @@ impl Sequences {
     }
 
     /// Feeds one key-down to one Sequence binding. `held` are the keys held
-    /// after the key-down; `seq` is the engine's number for a start or an
-    /// advance.
+    /// after the key-down.
     pub(super) fn on_key_down<H: HeldKeys + ?Sized>(
         &mut self,
+        key_down: &KeyDown,
         held: &H,
         action: &BindAction,
         steps: &[KeyCombination],
         max_gap: Duration,
-        now: Instant,
-        seq: u64,
     ) -> SequenceOutcome {
         if steps.is_empty() {
             return SequenceOutcome::NotMatching;
@@ -83,16 +86,18 @@ impl Sequences {
 
         // Drop expired entries first: keeps the list short and lets a fresh
         // start match cleanly even if a stale pending entry was hanging.
-        self.pending.retain(|p| p.expires_at > now);
+        self.pending.retain(|p| p.expires_at > key_down.now);
 
         // Look for an existing pending entry for this sequence shape.
         if let Some(index) = self.pending.iter().position(|p| p.steps == steps) {
             let next_step = self.pending[index].next_step;
-            if next_step < steps.len() && keys_down(&steps[next_step], held) {
+            if next_step < steps.len()
+                && is_trigger_key(&steps[next_step], key_down.vk)
+                && keys_down(&steps[next_step], held)
+            {
                 let entry = &mut self.pending[index];
                 entry.next_step += 1;
-                entry.expires_at = now + max_gap;
-                entry.seq = seq;
+                entry.expires_at = key_down.now + max_gap;
 
                 if entry.next_step == steps.len() {
                     let done = self.pending.remove(index);
@@ -103,6 +108,7 @@ impl Sequences {
                 }
                 return SequenceOutcome::Advanced {
                     due: entry.expires_at,
+                    entry: index,
                 };
             }
             // Mismatch: abort this pending entry. The code below then checks
@@ -111,7 +117,7 @@ impl Sequences {
         }
 
         // Fresh start: does this key-down match step 0?
-        if keys_down(&steps[0], held) {
+        if is_trigger_key(&steps[0], key_down.vk) && keys_down(&steps[0], held) {
             // Length-1 sequence (degenerate; the loader requires at least 2
             // steps): fire immediately rather than leave a useless entry.
             if steps.len() == 1 {
@@ -121,18 +127,26 @@ impl Sequences {
                 };
             }
 
-            let due = now + max_gap;
+            let due = key_down.now + max_gap;
             self.pending.push(PendingSequence {
                 steps: steps.to_vec(),
                 next_step: 1,
                 action: action.clone(),
                 expires_at: due,
-                seq,
+                seq: 0,
             });
-            return SequenceOutcome::Advanced { due };
+            let entry = self.pending.len() - 1;
+            return SequenceOutcome::Advanced { due, entry };
         }
 
         SequenceOutcome::NotMatching
+    }
+
+    /// Stores the engine's number of the entry at `entry`, which this module
+    /// armed: its expiry timer carries it, and `expire` removes that entry
+    /// and no other.
+    pub(super) fn set_token(&mut self, entry: usize, seq: u64) {
+        self.pending[entry].seq = seq;
     }
 
     /// The expiry timer of the start or advance numbered `seq` is due: the
@@ -194,17 +208,21 @@ mod tests {
         Duration::from_millis(n)
     }
 
+    /// The key-down of `vk` at `now`.
+    fn down(vk: VIRTUAL_KEY, now: Instant) -> KeyDown {
+        KeyDown { vk, now }
+    }
+
     #[test]
     fn first_step_match_advances() {
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_G]), combo(&[VK_G])];
         let outcome = state.on_key_down(
+            &down(VK_G, Instant::now()),
             &held(&[VK_G]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            Instant::now(),
-            1,
         );
         assert!(matches!(outcome, SequenceOutcome::Advanced { .. }));
     }
@@ -215,22 +233,20 @@ mod tests {
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_G]), combo(&[VK_G])];
         state.on_key_down(
+            &down(VK_G, t0),
             &held(&[VK_G]),
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
-            t0,
-            2,
         );
         // The key was released between presses; the second key-down holds
         // [G] again.
         let outcome = state.on_key_down(
+            &down(VK_G, t0 + ms(100)),
             &held(&[VK_G]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(100),
-            3,
         );
         assert_eq!(
             outcome,
@@ -246,14 +262,19 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_F13]), combo(&[VK_F14])];
-        state.on_key_down(&held(&[VK_F13]), &BindAction::DoNothing, &steps, GAP, t0, 4);
+        state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+        );
         let outcome = state.on_key_down(
+            &down(VK_F14, t0 + GAP),
             &held(&[VK_F14]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + GAP,
-            5,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -263,22 +284,26 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_F13]), combo(&[VK_F14]), combo(&[VK_F15])];
-        state.on_key_down(&held(&[VK_F13]), &BindAction::DoNothing, &steps, GAP, t0, 6);
         state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+        );
+        state.on_key_down(
+            &down(VK_F14, t0 + ms(400)),
             &held(&[VK_F14]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(400),
-            7,
         );
         let outcome = state.on_key_down(
+            &down(VK_F15, t0 + ms(800)),
             &held(&[VK_F15]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(800),
-            8,
         );
         assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
     }
@@ -288,14 +313,30 @@ mod tests {
         let t0 = Instant::now();
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_G]), combo(&[VK_H])];
-        state.on_key_down(&held(&[VK_G]), &BindAction::DoNothing, &steps, GAP, t0, 9);
+        state.on_key_down(
+            &down(VK_G, t0),
+            &held(&[VK_G]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+        );
         // Wrong key: expecting H, got A.
-        let outcome =
-            state.on_key_down(&held(&[VK_A]), &BindAction::DoNothing, &steps, GAP, t0, 10);
+        let outcome = state.on_key_down(
+            &down(VK_A, t0),
+            &held(&[VK_A]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+        );
         // No match against this sequence; pending dropped.
         assert_eq!(outcome, SequenceOutcome::NotMatching);
-        let outcome =
-            state.on_key_down(&held(&[VK_H]), &BindAction::DoNothing, &steps, GAP, t0, 11);
+        let outcome = state.on_key_down(
+            &down(VK_H, t0),
+            &held(&[VK_H]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+        );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
 
@@ -308,22 +349,20 @@ mod tests {
         let steps = vec![combo(&[VK_CONTROL, VK_X]), combo(&[VK_CONTROL, VK_S])];
 
         let first = state.on_key_down(
+            &down(VK_X, t0),
             &held(&[VK_LCONTROL, VK_X]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0,
-            12,
         );
         assert!(matches!(first, SequenceOutcome::Advanced { .. }));
 
         let second = state.on_key_down(
+            &down(VK_S, t0 + ms(100)),
             &held(&[VK_LCONTROL, VK_S]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(100),
-            13,
         );
         match second {
             SequenceOutcome::Completed { last_step_keys, .. } => {
@@ -342,39 +381,35 @@ mod tests {
 
         let mut state = Sequences::new();
         state.on_key_down(
+            &down(VK_F13, t0),
             &held(&[VK_F13]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0,
-            14,
         );
         let outcome = state.on_key_down(
+            &down(VK_F14, t0),
             &held(&[VK_RSHIFT, VK_F14]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0,
-            15,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
 
         let mut state = Sequences::new();
         state.on_key_down(
+            &down(VK_F13, t0),
             &held(&[VK_F13]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0,
-            16,
         );
         let outcome = state.on_key_down(
+            &down(VK_F14, t0),
             &held(&[VK_LSHIFT, VK_F14]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0,
-            17,
         );
         assert_eq!(
             outcome,
@@ -394,20 +429,18 @@ mod tests {
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_F13]), combo(&[VK_F13])];
         state.on_key_down(
+            &down(VK_F13, t0),
             &held(&[VK_F13]),
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
-            t0,
-            18,
         );
         let outcome = state.on_key_down(
+            &down(VK_A, t0 + ms(100)),
             &held(&[VK_F13, VK_A]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(100),
-            19,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -420,20 +453,18 @@ mod tests {
         let mut state = Sequences::new();
         let steps = vec![combo(&[VK_F13]), combo(&[VK_F14])];
         state.on_key_down(
+            &down(VK_F13, t0),
             &held(&[VK_F13]),
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
-            t0,
-            20,
         );
         let outcome = state.on_key_down(
+            &down(VK_A, t0 + ms(100)),
             &held(&[VK_F13, VK_A]),
             &BindAction::DoNothing,
             &steps,
             GAP,
-            t0 + ms(100),
-            21,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }

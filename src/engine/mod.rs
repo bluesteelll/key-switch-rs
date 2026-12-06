@@ -245,8 +245,8 @@
 //! mask on events that pass (rule 4). A timer never asks for the mask.
 //!
 //! The known defects of these rules are listed in the audit and are fixed in
-//! later roadmap items, each with a scenario test: the sequence matching
-//! rules (KS-15, KS-16).
+//! later roadmap items, each with a scenario test: the sequence rule that
+//! lets a modifier press abort a pending step (KS-16).
 
 #![forbid(unsafe_code)]
 
@@ -374,6 +374,14 @@ impl Ids {
             due,
         }
     }
+}
+
+/// The key-down a shape module is asked about: the code of the event and
+/// the engine's clock at it.
+#[derive(Clone, Copy, Debug)]
+struct KeyDown {
+    vk: VIRTUAL_KEY,
+    now: Instant,
 }
 
 /// A timer the caller must start: call [`Engine::on_timer`] with `token`
@@ -781,6 +789,7 @@ impl Engine {
         let now = env.now();
         let was_repeat = self.keys.press(vk);
         let foreground = EnvForeground(env);
+        let key_down = KeyDown { vk, now };
 
         // One `keys` binding, or its gesture group, acts on this key-down;
         // the others neither fire, arm nor ask for suppression (roadmap item
@@ -875,17 +884,20 @@ impl Engine {
                     if was_repeat || !binding.condition.evaluate(&foreground) {
                         continue;
                     }
+                    // One number per consulted arm, as before: the shape
+                    // module reports which entry it armed and the engine
+                    // stores the number there.
                     let seq = self.ids.next_seq();
                     match self.sequences.on_key_down(
+                        &key_down,
                         &self.keys,
                         &binding.action,
                         steps,
                         *max_gap,
-                        now,
-                        seq,
                     ) {
                         SequenceOutcome::NotMatching => {}
-                        SequenceOutcome::Advanced { due } => {
+                        SequenceOutcome::Advanced { due, entry } => {
+                            self.sequences.set_token(entry, seq);
                             decision.suppress = true;
                             decision
                                 .timers
@@ -910,11 +922,12 @@ impl Engine {
                     let seq = self.ids.next_seq();
                     match self
                         .chords
-                        .on_key_down(vk, &binding.action, keys, *window, now, seq)
+                        .on_key_down(&key_down, &binding.action, keys, *window)
                     {
                         ChordOutcome::NotInChord => {}
                         ChordOutcome::Pending => decision.suppress = true,
-                        ChordOutcome::Started { due } => {
+                        ChordOutcome::Started { due, entry } => {
+                            self.chords.set_token(entry, seq);
                             decision.suppress = true;
                             decision
                                 .timers

@@ -781,6 +781,18 @@ minor version; such entries sit under **Changed** and start with
 
 ### Fixed
 
+- KS-15 (roadmap item 3.2): a sequence step counts only on a key-down of
+  one of its own trigger keys. A step was a subset test over the keys
+  held, so with `["F13","F13"]` and F13 held, pressing `A` completed the
+  sequence and `A` was lost, and with `["F13","F14"]` an unrelated
+  key-down reset the pending entry and was counted as step 0 again. A key
+  pressed while a step's keys are held now neither completes nor re-arms
+  the sequence, and it passes. Tests:
+  `engine::sequences::tests::sequence_completes_on_rollover_of_unrelated_key`,
+  `engine::sequences::tests::an_unrelated_key_does_not_rearm_a_pending_entry`,
+  `engine::scenarios::a_rollover_key_does_not_complete_a_sequence`,
+  `engine::scenarios::a_rollover_key_does_not_rearm_a_sequence`,
+  `engine::scenarios::a_modifier_pressed_after_a_step_does_not_start_the_sequence`.
 - KS-01: `swch off` followed by `swch on` no longer leaves remapping dead.
   The keyboard and foreground hooks are installed once, on the daemon's
   main thread, and stay installed until it exits; they used to be removed
