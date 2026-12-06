@@ -19,10 +19,10 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-use crate::core::constants::injected_sentinel;
 use crate::core::windows_actions::{MediaKey, launch_process, shell_open};
 use crate::data::paste::PasteSpec;
 use crate::data::vk_name::vk_name;
+use crate::platform::input::{self, ComboSent, Stroke};
 
 #[derive(Debug, Clone)]
 pub enum SequenceStep {
@@ -140,64 +140,29 @@ pub(crate) fn run_step(step: &SequenceStep, target: HWND) {
 /// (`Win32Runner::action`): the whole text goes out in one `SendInput`, so
 /// no other input lands inside it.
 pub(crate) fn type_text(s: &str) {
-    // Two INPUTs per code unit (down + up). UTF-16 length is the right
-    // capacity bound because that's the unit SendInput's wScan field takes.
+    // Two strokes per code unit (down + up). UTF-16 length is the right
+    // capacity bound because that is the unit `Stroke::Unicode` carries.
     let cap = s.encode_utf16().count().saturating_mul(2);
     if cap == 0 {
         return;
     }
 
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(cap);
-    for code in s.encode_utf16() {
-        inputs.push(unicode_input(code, KEYBD_EVENT_FLAGS(0)));
-        inputs.push(unicode_input(code, KEYEVENTF_KEYUP));
+    let mut strokes: Vec<Stroke> = Vec::with_capacity(cap);
+    for unit in s.encode_utf16() {
+        strokes.push(Stroke::Unicode { unit, up: false });
+        strokes.push(Stroke::Unicode { unit, up: true });
     }
 
-    // SAFETY: inputs is a contiguous stack-equivalent buffer; SendInput reads
-    // exactly `cbSize` bytes per entry.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if (sent as usize) != inputs.len() {
-        log::warn!(
-            "type_text: SendInput sent {sent} of {} inputs",
-            inputs.len()
-        );
-    }
+    let sent = input::send_strokes(&strokes);
+    send_or_warn("type_text", sent, strokes.len());
 }
 
-fn unicode_input(scan: u16, extra_flags: KEYBD_EVENT_FLAGS) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0), // 0 + KEYEVENTF_UNICODE → wScan is the codepoint
-                wScan: scan,
-                dwFlags: KEYEVENTF_UNICODE | extra_flags,
-                time: 0,
-                dwExtraInfo: injected_sentinel(),
-            },
-        },
-    }
-}
-
+/// The key-down and key-up of `vk`, in one `SendInput`: the macro steps
+/// `Key` and `Media`.
 fn press_key(vk: VIRTUAL_KEY) {
-    let inputs = [
-        vk_input(vk, KEYBD_EVENT_FLAGS(0)),
-        vk_input(vk, KEYEVENTF_KEYUP),
-    ];
-    // SAFETY: see type_text.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if (sent as usize) != inputs.len() {
-        // No key named: the log never records which keys were sent.
-        log::warn!("press_key: SendInput sent {sent} of {}", inputs.len());
-    }
-}
-
-/// How many events of a [`press_combo`] batch `SendInput` inserted, of how
-/// many.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ComboSent {
-    pub sent: u32,
-    pub of: u32,
+    let strokes = [Stroke::key_down(vk), Stroke::key_up(vk)];
+    let sent = input::send_strokes(&strokes);
+    send_or_warn("press_key", sent, strokes.len());
 }
 
 /// Press a chord: modifiers go down first, payload key(s) tap, modifiers
@@ -211,121 +176,38 @@ pub(crate) fn press_combo(keys: &[VIRTUAL_KEY]) -> ComboSent {
         return ComboSent { sent: 0, of: 0 };
     }
 
-    let inputs: Vec<INPUT> = combo_events(keys)
-        .into_iter()
-        .map(|(vk, flags)| vk_input(vk, flags))
-        .collect();
-
-    let sent = send(&inputs);
-    if (sent as usize) != inputs.len() {
-        log::warn!(
-            "press_combo: SendInput sent {sent} of {} inputs",
-            inputs.len()
-        );
-    }
+    let strokes = input::combo_events(keys);
+    let sent = input::send_strokes(&strokes);
+    send_or_warn("press_combo", sent, strokes.len());
     ComboSent {
         sent,
-        of: u32::try_from(inputs.len()).unwrap_or(u32::MAX),
+        of: u32::try_from(strokes.len()).unwrap_or(u32::MAX),
     }
 }
 
-/// The events of a `press_combo` batch of `keys`, in the order it sends
-/// them: the modifiers down, the payload keys down, the payload keys up in
-/// reverse order, the modifiers up in reverse order. One list, so that the
-/// batch and [`unreleased_keys`] cannot disagree on it.
-fn combo_events(keys: &[VIRTUAL_KEY]) -> Vec<(VIRTUAL_KEY, KEYBD_EVENT_FLAGS)> {
-    let (mods, payload): (Vec<VIRTUAL_KEY>, Vec<VIRTUAL_KEY>) =
-        keys.iter().copied().partition(|vk| is_modifier(*vk));
-    let down = KEYBD_EVENT_FLAGS(0);
-    mods.iter()
-        .chain(&payload)
-        .map(|&vk| (vk, down))
-        .chain(
-            payload
-                .iter()
-                .rev()
-                .chain(mods.iter().rev())
-                .map(|&vk| (vk, KEYEVENTF_KEYUP)),
-        )
-        .collect()
-}
-
-/// The key-ups a `press_combo` batch of `keys` still owes when `SendInput`
-/// inserted only its first `sent` events: those of the keys whose key-down
-/// went out and whose key-up did not, in the order the batch releases them,
-/// so that no key stays down (research critique M1).
-pub(crate) fn unreleased_keys(keys: &[VIRTUAL_KEY], sent: u32) -> Vec<VIRTUAL_KEY> {
-    let events = combo_events(keys);
-    let sent = usize::try_from(sent).map_or(events.len(), |sent| sent.min(events.len()));
-    let (done, left) = events.split_at(sent);
-    left.iter()
-        .filter(|(vk, flags)| {
-            *flags == KEYEVENTF_KEYUP
-                && done
-                    .iter()
-                    .any(|(went, went_flags)| went == vk && *went_flags != KEYEVENTF_KEYUP)
-        })
-        .map(|(vk, _)| *vk)
-        .collect()
-}
-
-/// Sends the key-ups [`unreleased_keys`] names, in one `SendInput`, each
-/// with the sentinel, and returns how many went out.
+/// Sends the key-ups `input::unreleased_keys` names, in one `SendInput`,
+/// each with the sentinel, and returns how many went out.
 // Its only caller, the daemon's desk (`executor::paste`), is compiled out
 // under test.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn release_unreleased(keys: &[VIRTUAL_KEY], sent: u32) -> u32 {
-    let inputs: Vec<INPUT> = unreleased_keys(keys, sent)
+    let strokes: Vec<Stroke> = input::unreleased_keys(keys, sent)
         .into_iter()
-        .map(|vk| vk_input(vk, KEYEVENTF_KEYUP))
+        .map(Stroke::key_up)
         .collect();
-    if inputs.is_empty() {
+    if strokes.is_empty() {
         return 0;
     }
-    send(&inputs)
+    input::send_strokes(&strokes)
 }
 
-/// Sends `inputs` in one `SendInput` and returns how many it inserted.
-fn send(inputs: &[INPUT]) -> u32 {
-    // SAFETY: `inputs` is a live slice of initialised INPUT records that
-    // outlives the call, which only reads it, and cbSize is the size of one
-    // record, so SendInput reads exactly the slice; every record carries the
-    // sentinel (`vk_input`).
-    unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) }
-}
-
-fn vk_input(vk: VIRTUAL_KEY, extra_flags: KEYBD_EVENT_FLAGS) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: 0,
-                dwFlags: extra_flags,
-                time: 0,
-                dwExtraInfo: injected_sentinel(),
-            },
-        },
+/// Warns once when a send on the action executor inserted fewer records
+/// than it was given. No key is named: the log never records which keys
+/// were sent.
+pub(crate) fn send_or_warn(label: &str, sent: u32, of: usize) {
+    if usize::try_from(sent) != Ok(of) {
+        log::warn!("{label}: SendInput sent {sent} of {of} inputs");
     }
-}
-
-/// Whether `vk` is a Shift, Ctrl, Alt or Win code, generic or sided: what
-/// `press_combo` holds down around the other keys.
-pub(crate) fn is_modifier(vk: VIRTUAL_KEY) -> bool {
-    matches!(
-        vk,
-        VK_SHIFT
-            | VK_LSHIFT
-            | VK_RSHIFT
-            | VK_CONTROL
-            | VK_LCONTROL
-            | VK_RCONTROL
-            | VK_MENU
-            | VK_LMENU
-            | VK_RMENU
-            | VK_LWIN
-            | VK_RWIN
-    )
 }
 
 fn apply_window_op(op: WindowOp, target: HWND) {
@@ -368,16 +250,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn is_modifier_classifies_correctly() {
-        for vk in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LSHIFT] {
-            assert!(is_modifier(vk), "{:?} should be a modifier", vk);
-        }
-        for vk in [VK_A, VK_Z, VK_F1, VK_CAPITAL, VK_ESCAPE] {
-            assert!(!is_modifier(vk), "{:?} should not be a modifier", vk);
-        }
-    }
-
-    #[test]
     fn display_truncates_long_text() {
         let long: String = "a".repeat(200);
         let s = SequenceStep::TypeText(long);
@@ -414,49 +286,6 @@ mod tests {
     }
 
     #[test]
-    fn the_key_ups_left_after_a_cut_short_combo() {
-        // The batch of [Ctrl, V]: Ctrl down, V down, V up, Ctrl up.
-        let ctrl_v = [VK_CONTROL, VK_V];
-        let left: Vec<Vec<VIRTUAL_KEY>> =
-            (0..=4).map(|sent| unreleased_keys(&ctrl_v, sent)).collect();
-        assert_eq!(
-            left,
-            [
-                vec![],
-                vec![VK_CONTROL],
-                vec![VK_V, VK_CONTROL],
-                vec![VK_CONTROL],
-                vec![]
-            ]
-        );
-        let shift_insert = [VK_SHIFT, VK_INSERT];
-        let left: Vec<Vec<VIRTUAL_KEY>> = (0..=4)
-            .map(|sent| unreleased_keys(&shift_insert, sent))
-            .collect();
-        assert_eq!(
-            left,
-            [
-                vec![],
-                vec![VK_SHIFT],
-                vec![VK_INSERT, VK_SHIFT],
-                vec![VK_SHIFT],
-                vec![]
-            ]
-        );
-        // Ctrl down, Shift down, V down, V up, Shift up, Ctrl up.
-        let ctrl_shift_v = [VK_CONTROL, VK_SHIFT, VK_V];
-        assert_eq!(unreleased_keys(&ctrl_shift_v, 2), [VK_SHIFT, VK_CONTROL]);
-        assert_eq!(unreleased_keys(&ctrl_shift_v, 4), [VK_SHIFT, VK_CONTROL]);
-        assert_eq!(unreleased_keys(&ctrl_shift_v, 5), [VK_CONTROL]);
-        assert_eq!(unreleased_keys(&ctrl_shift_v, 6), []);
-        assert_eq!(
-            unreleased_keys(&ctrl_shift_v, 99),
-            [],
-            "more than the batch"
-        );
-    }
-
-    #[test]
     fn a_paste_step_shows_its_length_and_keys_only() {
         let secret = "P4ssw0rd-QZX";
         let spec = PasteSpec::new(secret, vec![VK_SHIFT, VK_INSERT], 800).expect("a valid spec");
@@ -474,90 +303,6 @@ mod tests {
                 assert!(!rendered.contains(&part), "{part:?} shows in {rendered}");
             }
         }
-    }
-
-    /// The `Paste` keystroke goes out through `press_combo`, so the lane
-    /// adds no place that builds or sends key events (cut D15): the code
-    /// lines that call `SendInput`, build a `KEYBDINPUT` or read the
-    /// sentinel are exactly these, per file, outside the tests modules, the
-    /// bench and the test-only helpers. The input-module lane of roadmap
-    /// item 3.1 replaces this pin by its scan. The tokens are assembled, so
-    /// this file does not match itself.
-    #[test]
-    fn the_paste_adds_no_injection_site() {
-        use crate::scan::{code_lines, production_lines, rust_files};
-
-        let tokens: [(&str, &[(&str, usize)]); 3] = [
-            (
-                concat!("Send", "Input("),
-                &[
-                    ("src/core/windows_actions.rs", 1),
-                    ("src/data/sequence.rs", 3),
-                    ("src/hook/keyboard_hook_callback.rs", 1),
-                    ("src/system/system_function.rs", 1),
-                ],
-            ),
-            (
-                concat!("KEYBD", "INPUT {"),
-                &[
-                    ("src/core/windows_actions.rs", 2),
-                    ("src/data/sequence.rs", 2),
-                    ("src/hook/keyboard_hook_callback.rs", 1),
-                    ("src/system/system_function.rs", 2),
-                ],
-            ),
-            (
-                concat!("injected_", "sentinel()"),
-                &[
-                    ("src/core/constants.rs", 2),
-                    ("src/core/windows_actions.rs", 2),
-                    ("src/data/sequence.rs", 2),
-                    ("src/hook/keyboard_hook_callback.rs", 1),
-                    ("src/system/system_function.rs", 2),
-                ],
-            ),
-        ];
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = Vec::new();
-        rust_files(&root.join("src"), &mut files);
-        files.sort();
-        assert!(files.len() > 40, "the scan found the sources: {files:?}");
-
-        let mut report = String::new();
-        for (token, expected) in tokens {
-            let mut found: Vec<(String, usize)> = Vec::new();
-            for file in &files {
-                let relative = file
-                    .strip_prefix(root)
-                    .expect("a file under the manifest folder")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if relative == "src/bench.rs"
-                    || relative == "src/scan.rs"
-                    || relative.ends_with("/testing.rs")
-                {
-                    continue;
-                }
-                let text = std::fs::read_to_string(file).expect("read a source file");
-                let code = code_lines(&text);
-                let lines: Vec<&str> = code.iter().map(String::as_str).collect();
-                let count = production_lines(&lines)
-                    .iter()
-                    .filter(|line| line.contains(token))
-                    .count();
-                if count > 0 {
-                    found.push((relative, count));
-                }
-            }
-            let expected: Vec<(String, usize)> = expected
-                .iter()
-                .map(|(file, count)| ((*file).to_owned(), *count))
-                .collect();
-            if found != expected {
-                report += &format!("{token}: found {found:?}, expected {expected:?}\n");
-            }
-        }
-        assert!(report.is_empty(), "{report}");
     }
 
     /// Roadmap item 2.1: `ShowWindow` waits until the target window's thread has
@@ -587,5 +332,33 @@ mod tests {
             "synchronous ShowWindow calls:\n{}",
             sites.join("\n")
         );
+    }
+
+    /// The three warning texts of the executor path (cut D14): a short
+    /// count names the wrapper and the counts, and never a key.
+    #[test]
+    fn a_short_send_on_the_executor_path_warns_what_it_always_did() {
+        use crate::logging::testing::capture;
+
+        input::force_sent(Some(1));
+        let ((), lines) = capture(|| {
+            type_text("ab");
+            press_key(VK_A);
+            press_combo(&[VK_CONTROL, VK_V]);
+        });
+        input::force_sent(None);
+        let _ = input::recorded();
+
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for expected in [
+            "type_text: SendInput sent 1 of 4 inputs",
+            "press_key: SendInput sent 1 of 2 inputs",
+            "press_combo: SendInput sent 1 of 4 inputs",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.trim_end().ends_with(expected)),
+                "no line ends with {expected:?}: {lines:?}"
+            );
+        }
     }
 }

@@ -157,6 +157,7 @@ use crate::hook::main_thread::{
 use crate::logging::counters::{self, Counter};
 use crate::platform::desktop;
 use crate::platform::foreground::ForegroundCache;
+use crate::platform::input;
 
 /// Process-wide hook singleton, lazily initialised on first access. `LazyLock`
 /// rather than a plain `static` because `KeyboardHook::new()` allocates the
@@ -322,7 +323,7 @@ pub(crate) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
     } = decision;
     let mut ran_action = false;
     if mask {
-        send_menu_mask();
+        input::send_mask();
         ran_action = true;
     }
     for action in fire {
@@ -352,64 +353,6 @@ fn dispatch(hook: &KeyboardHook, action: BindAction) -> bool {
             false
         }
     }
-}
-
-/// The menu mask key's key-down and key-up (`constants::MENU_MASK_VK`),
-/// tagged with the sentinel, so that this hook passes them on without
-/// asking the engine.
-fn menu_mask_inputs() -> [INPUT; 2] {
-    let input = |flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(constants::MENU_MASK_VK),
-                wScan: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: constants::injected_sentinel(),
-            },
-        },
-    };
-    [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)]
-}
-
-/// Inserts the menu mask key's key-down and key-up into the input stream,
-/// in one call so that nothing comes between them, and returns how many
-/// events were inserted.
-fn inject_menu_mask() -> u32 {
-    let inputs = menu_mask_inputs();
-    // SAFETY: `inputs` is an array of two fully initialised INPUT_KEYBOARD
-    // records on this stack frame, alive for the whole call, and cbsize is
-    // the size of one INPUT, as SendInput requires; it only reads the
-    // records of the slice it is given.
-    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) }
-}
-
-/// Sends the menu mask key. `SendInput` inserts fewer events when another
-/// thread blocks input, and none when UIPI keeps it from the foreground
-/// window without saying so; a short count is counted in
-/// `logging::counters` (`menu_mask_short`), which the log writer reports,
-/// and the event is decided as before. Nothing is logged here, on the hook
-/// thread, per event.
-#[cfg(not(test))]
-fn send_menu_mask() {
-    if inject_menu_mask() != 2 {
-        counters::bump(Counter::MenuMaskShort);
-    }
-}
-
-/// Under test the menu mask key is only counted, on the calling thread: a
-/// test that drives `carry_out` must not inject input into the machine that
-/// runs it, whatever keys its user holds.
-#[cfg(test)]
-fn send_menu_mask() {
-    MASKS_SENT.with(|sent| sent.set(sent.get() + 1));
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many menu mask keys `carry_out` asked for on this thread.
-    static MASKS_SENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) unsafe extern "system" fn keyboard_hook_callback(
@@ -903,7 +846,7 @@ mod tests {
         // this test holds `GLOBAL_HOOK`. `carry_out` runs here, and the
         // binding is `DoNothing` so that it starts and sends nothing. If the
         // user holds Win or Alt meanwhile, the swallowed F13 asks for the
-        // menu mask key, which under test is only counted (`send_menu_mask`).
+        // menu mask key, which under test is only recorded (`platform::input`).
         let _global = GLOBAL_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let _main = MainThread::new().expect("the main thread is set up");
         let _on_at_end = RemappingOnAtEnd;
@@ -1094,43 +1037,6 @@ mod tests {
         if first != 0 {
             assert_eq!(injected(), 0, "an injected stamp noted hidden input twice");
         }
-    }
-
-    #[test]
-    fn menu_mask_inputs_are_vk_e8_down_then_up_tagged_with_the_sentinel() {
-        let inputs = menu_mask_inputs();
-        for (input, flags) in inputs.iter().zip([KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP]) {
-            assert_eq!(input.r#type, INPUT_KEYBOARD);
-            // SAFETY: every element is built with r#type INPUT_KEYBOARD, so
-            // ki is the initialised field of the union.
-            let ki = unsafe { input.Anonymous.ki };
-            assert_eq!(ki.wVk, VIRTUAL_KEY(0xE8));
-            assert_eq!(ki.wScan, 0);
-            assert_eq!(ki.dwFlags, flags);
-            assert_eq!(ki.time, 0);
-            assert_eq!(
-                ki.dwExtraInfo,
-                injected_sentinel(),
-                "the hook must pass the mask key it injects"
-            );
-        }
-    }
-
-    #[test]
-    fn carry_out_sends_the_menu_mask_only_when_the_decision_asks() {
-        // Under test `send_menu_mask` only counts, on this thread.
-        let hook = KeyboardHook::new();
-        let before = MASKS_SENT.with(Cell::get);
-        carry_out(&hook, Decision::default());
-        assert_eq!(MASKS_SENT.with(Cell::get), before, "no mask asked for");
-        carry_out(
-            &hook,
-            Decision {
-                mask: true,
-                ..Decision::default()
-            },
-        );
-        assert_eq!(MASKS_SENT.with(Cell::get), before + 1, "one mask asked for");
     }
 
     /// A local hook with an executor whose runner only records, attached.
@@ -1689,6 +1595,7 @@ mod tests {
             "src/platform/foreground.rs",
             "src/platform/desktop.rs",
             "src/platform/focus.rs",
+            "src/platform/input.rs",
         ] {
             files.push(root.join(file));
         }
@@ -1762,12 +1669,6 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
-    }
-
-    #[test]
-    #[ignore = "manual: injects vk 0xE8 down and up into the live input stream; run it with --ignored while Notepad has focus and check that it passes and nothing is typed and no menu opens"]
-    fn the_menu_mask_key_is_inserted_into_the_input_stream() {
-        assert_eq!(inject_menu_mask(), 2);
     }
 
     /// How many bindings a callback walks to be slower than the 100 us

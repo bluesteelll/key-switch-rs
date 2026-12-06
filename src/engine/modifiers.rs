@@ -138,6 +138,28 @@ impl ModifierSet {
 mod tests {
     use super::*;
 
+    /// The engine's list and the input module's list agree, both ways
+    /// (cut D12 item 4): the module may not import `engine`, so the pin
+    /// lives here. A change to either list fails it.
+    #[test]
+    fn the_engine_and_the_input_module_name_the_same_modifier_codes() {
+        for &code in &MODIFIERS {
+            assert!(
+                crate::platform::input::is_modifier(code),
+                "{code:?} is in MODIFIERS, but the input module does not hold it"
+            );
+        }
+        for raw in 0..=u16::MAX {
+            let code = VIRTUAL_KEY(raw);
+            if crate::platform::input::is_modifier(code) {
+                assert!(
+                    MODIFIERS.contains(&code),
+                    "{code:?} is a modifier in the input module, but not in MODIFIERS"
+                );
+            }
+        }
+    }
+
     fn set(codes: &[VIRTUAL_KEY]) -> Vec<VIRTUAL_KEY> {
         codes.to_vec()
     }

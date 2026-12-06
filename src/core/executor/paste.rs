@@ -15,10 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 use super::TargetWindow;
 use crate::data::paste::PasteSpec;
-use crate::data::sequence::{self, ComboSent};
 use crate::platform::clipboard::{
     self, CF_UNICODETEXT, Clipboard, Marker, OwnerWindow, Payload, Read, Zeroed,
 };
+use crate::platform::input::{self, ComboSent};
 
 /// What a paste reads from and sends to the desktop, besides the
 /// clipboard. Every method runs on the action executor.
@@ -83,7 +83,8 @@ mod win32 {
 
     use super::{Desk, Probe, Win32Desk};
     use crate::core::executor::TargetWindow;
-    use crate::data::sequence::{self, ComboSent};
+    use crate::data::sequence;
+    use crate::platform::input::ComboSent;
 
     /// The modifier keys whose state the wait reads: both keys of each
     /// pair, as Windows reports them.
@@ -688,10 +689,7 @@ impl PasteSession {
             // The batch sends the modifiers' key-downs first: if no other
             // key went down, nothing was pasted and nothing will read the
             // phrase.
-            let modifiers = keys
-                .iter()
-                .filter(|&&key| sequence::is_modifier(key))
-                .count();
+            let modifiers = keys.iter().filter(|&&key| input::is_modifier(key)).count();
             if usize::try_from(sent).is_ok_and(|sent| sent <= modifiers) {
                 return Step::Done;
             }

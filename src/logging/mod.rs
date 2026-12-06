@@ -378,8 +378,9 @@ mod tests {
             ("src/core/windows_actions.rs", Some("fn as_fast(")),
             // `FastAction::run`: runs the fast actions where they fire.
             ("src/core/windows_actions.rs", Some("fn run(")),
-            // What `run` calls for `PressKey` and `Media`.
-            ("src/core/windows_actions.rs", Some("fn press_vk(")),
+            // The module that builds and sends every key record, which
+            // `run` and the menu mask key call.
+            ("src/platform/input.rs", None),
             // What `run` reaches for `PostMessage`, `SwitchLanguage` and
             // `SwitchLanguageBackward`: the one post to the foreground
             // window and the choice of its target.
@@ -399,11 +400,6 @@ mod tests {
                 "src/system/system_function.rs",
                 Some("fn switch_language_backward("),
             ),
-            (
-                "src/system/system_function.rs",
-                Some("fn toggle_caps_lock("),
-            ),
-            ("src/system/system_function.rs", Some("fn press_key(")),
             // Every slow fire: the target, the queue and the wake.
             ("src/core/executor/mod.rs", Some("fn for_action(")),
             ("src/core/executor/mod.rs", Some("fn foreground(")),

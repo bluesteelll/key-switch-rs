@@ -21,10 +21,11 @@ use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, Post
 use super::paste::{Desk, Ports, Probe};
 use super::{Runner, TargetWindow, WAKE};
 use crate::core::windows_actions::BindAction;
-use crate::data::sequence::{self, ComboSent, SequenceStep};
+use crate::data::sequence::SequenceStep;
 use crate::data::vk_name::vk_name;
 use crate::logging::counters::Counters;
 use crate::platform::clipboard::FakeClipboard;
+use crate::platform::input::{self, ComboSent};
 
 /// How long a gated call waits for its release at most, so that a test that
 /// fails before it opens the gate does not hang the suite.
@@ -411,7 +412,7 @@ impl Desk for FakeDesk {
         state
             .calls
             .push(DeskCall::ReleaseAfter(keys.to_vec(), sent));
-        u32::try_from(sequence::unreleased_keys(keys, sent).len()).unwrap_or(u32::MAX)
+        u32::try_from(input::unreleased_keys(keys, sent).len()).unwrap_or(u32::MAX)
     }
 }
 

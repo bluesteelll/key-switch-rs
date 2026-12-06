@@ -8,7 +8,6 @@ use windows::{
     core::*,
 };
 
-use crate::core::constants::injected_sentinel;
 use crate::data::key_combination::KeyCombination;
 use crate::logging::counters::{self, Counter};
 use crate::platform::focus;
@@ -33,7 +32,26 @@ impl SystemFunction {
             SystemFunction::LockWorkstation => Self::lock_workstation(),
             SystemFunction::ShowDesktop => Self::show_desktop(),
             SystemFunction::TaskManager => Self::open_task_manager(),
-            SystemFunction::ToggleCapsLock => Self::toggle_caps_lock(),
+            SystemFunction::ToggleCapsLock => {
+                // `key` is the one place that names `VK_CAPITAL`.
+                if let Some(vk) = self.key() {
+                    crate::platform::input::send_press(vk);
+                }
+            }
+        }
+    }
+
+    /// The key this function presses, or `None` when it sends none. It is
+    /// the one place that names `VK_CAPITAL`, which `FastAction::strokes`
+    /// asks for.
+    pub(crate) fn key(self) -> Option<VIRTUAL_KEY> {
+        match self {
+            SystemFunction::ToggleCapsLock => Some(VK_CAPITAL),
+            SystemFunction::SwitchLanguage
+            | SystemFunction::SwitchLanguageBackward
+            | SystemFunction::LockWorkstation
+            | SystemFunction::ShowDesktop
+            | SystemFunction::TaskManager => None,
         }
     }
 
@@ -96,48 +114,6 @@ impl SystemFunction {
         let exe = system32_path("Taskmgr.exe");
         if let Err(e) = Command::new(&exe).spawn() {
             log::error!("Taskmgr spawn error ({}): {e}", exe.display());
-        }
-    }
-
-    fn toggle_caps_lock() {
-        Self::press_key(VK_CAPITAL);
-    }
-
-    /// A key press (down + up). It can run on the hook thread, so a short
-    /// count is only counted (`key_press_short`), never logged.
-    fn press_key(vk: VIRTUAL_KEY) {
-        let inputs = [
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: KEYBD_EVENT_FLAGS(0),
-                        time: 0,
-                        dwExtraInfo: injected_sentinel(),
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: injected_sentinel(),
-                    },
-                },
-            },
-        ];
-
-        // SAFETY: inputs is a valid stack array; SendInput reads via the size
-        // we pass as cbSize.
-        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-        if sent as usize != inputs.len() {
-            counters::bump(Counter::KeyPressShort);
         }
     }
 }

@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
-use crate::data::sequence::is_modifier;
 use crate::data::vk_name::vk_name;
+use crate::platform::input::is_modifier;
 
 /// The keystroke a `Paste` sends when the config names none.
 pub const DEFAULT_KEYS: &str = "Ctrl+V";

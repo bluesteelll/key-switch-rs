@@ -361,6 +361,9 @@ minor version; such entries sit under **Changed** and start with
 
 ### Changed
 
+- One module builds and sends every key record, and `SendInput(` occurs on
+  one line of `src` outside tests (roadmap item 3.1, KS-36).
+
 - The `when:` condition of a `sequence` or `chord` binding is asked only
   once the key-down can change its shape (roadmap items 3.2 and 3.5): a
   `chord` only for a key-down of one of its keys, a `sequence` only for a
