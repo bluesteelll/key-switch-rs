@@ -767,6 +767,50 @@ fn a_step_after_a_repeat_reports_no_armed_tokens() {
     );
 }
 
+/// The filler keys of the D10 script: a decided event of another key.
+const D10_FILLERS: [&str; 9] = [
+    "J", "K", "Space", "A", "F13", "F14", "F15", "F16", "CapsLock",
+];
+
+/// The delays of the D10 script, in milliseconds.
+const D10_DELAYS_MS: [u64; 5] = [0, 1, 20, 33, 49];
+
+#[test]
+fn a_swallowed_repeat_with_no_record_keeps_its_key_up_from_windows() {
+    // D10 (roadmap item 2.5): a modifier the main thread took from the OS
+    // and then never saw go up leaves the engine believing it is held with
+    // no record, so the next key-down of that key reads as an auto-repeat.
+    // The `Alt+Shift` blocker swallows it, and its key-up must not reach
+    // Windows, which has no key-down of it. The random modes never take
+    // this path, so the script pins it: the order of steps 3 to 5 is
+    // load-bearing, because a decided key event after `up_unnoticed` clears
+    // the stale flag.
+    for config in &CONFIGS {
+        for seed in 0..16u64 {
+            let mut rng = SplitMix64(seed);
+            let filler = D10_FILLERS[rng.below(D10_FILLERS.len())];
+            let delay = D10_DELAYS_MS[rng.below(D10_DELAYS_MS.len())];
+            Scenario::with_bindings(with_alt_shift_blocker(config.ron))
+                .with_context(format!("config {}, seed {seed}, D10 script", config.name))
+                .check_nothing_stuck()
+                .check_no_lone_key_up()
+                .down("LAlt")
+                .down_unseen("LShift")
+                .down(filler)
+                .up(filler)
+                .advance_ms(delay)
+                .up_unnoticed("LShift")
+                .down("LShift")
+                .expect_suppressed()
+                .up("LShift")
+                .expect_suppressed()
+                .up("LAlt")
+                .advance_ms(2000)
+                .expect_nothing_stuck();
+        }
+    }
+}
+
 #[test]
 fn the_press_symmetry_properties_run_at_least_ten_thousand_scripts() {
     assert_eq!(seeds_of(Mode::Strict), seeds_of(Mode::FocusWhole));
