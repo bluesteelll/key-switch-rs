@@ -2134,4 +2134,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn r19w_is_not_measured_when_the_foreground_window_has_no_title() {
+        // Ruling I3: a row that did not exercise the title path is
+        // reported as NOT MEASURED and stays out of the gate and out of
+        // p3-3.2's comparison. The main thread's foreground cache holds no
+        // window here, so the title cannot be read and the row measures
+        // the cheap path.
+        let _global = crate::hook::keyboard_hook_callback::GLOBAL_HOOK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let main = MainThread::new().expect("the main thread is set up");
+        assert!(
+            main.foreground_title().is_none(),
+            "the foreground cache holds no window, so the title cannot be read"
+        );
+        let row = r19w_row(&main, 8);
+        assert!(
+            row.what.starts_with("NOT MEASURED"),
+            "a row without a title is reported as NOT MEASURED: {}",
+            row.what
+        );
+        get_hook().update_bindings(Vec::new());
+    }
 }
