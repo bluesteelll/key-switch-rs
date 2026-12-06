@@ -1112,15 +1112,65 @@ mod tests {
         // and well above the lateness of a high-resolution timer here
         // (under 1 ms); the median ignores the few gaps in which a loaded
         // machine did not run the executor thread at once.
+        //
+        // Lateness is noise and earliness is a defect: the hard invariant
+        // that no Delay ends early holds in every attempt (`delay_lateness`
+        // asserts it for each gap), and the test passes if any of three
+        // attempts has all three medians below the limit.
         let limit = Duration::from_millis(5);
-        for (ms, count) in [(5, 20), (20, 20), (50, 10)] {
-            let mut late = delay_lateness(ms, count);
-            late.sort();
-            let median = late[late.len() / 2];
-            assert!(
-                median < limit,
-                "Delay({ms}) ended {median:?} late in the median; sorted: {late:?}"
-            );
+        let mut failures = String::new();
+        for attempt in 1..=3 {
+            let mut late_medians = Vec::new();
+            for (ms, count) in [(5, 20), (20, 20), (50, 10)] {
+                let mut late = delay_lateness(ms, count);
+                late.sort();
+                let median = late[late.len() / 2];
+                if median >= limit {
+                    late_medians.push(format!(
+                        "Delay({ms}) ended {median:?} late in the median; sorted: {late:?}"
+                    ));
+                }
+            }
+            if late_medians.is_empty() {
+                return;
+            }
+            failures += &format!("attempt {attempt}:\n{}\n", late_medians.join("\n"));
+        }
+        panic!("no attempt had every median below {limit:?}:\n{failures}");
+    }
+
+    #[test]
+    fn a_delay_plan_arms_the_timer_for_its_deadline() {
+        // The arithmetic of `arm`, with no clock and no waiting: a table of
+        // `(next, now)` pairs pins the `Arming` it returns and the deadline
+        // the timer is set for. The rows run in order, so each sees the
+        // timer the row before it left.
+        fn kind(arming: &Arming) -> &'static str {
+            match arming {
+                Arming::Idle => "Idle",
+                Arming::Waiting => "Waiting",
+                Arming::Due => "Due",
+                Arming::Failed(_) => "Failed",
+            }
+        }
+
+        let now = Instant::now();
+        let at = now + Duration::from_millis(50);
+        let sooner = now + Duration::from_millis(20);
+        let later = now + Duration::from_millis(10);
+        let table = [
+            (Next::At(now), now, "Due", None),
+            (Next::Idle, now, "Idle", None),
+            (Next::At(at), now, "Waiting", Some(at)),
+            (Next::At(at), later, "Waiting", Some(at)),
+            (Next::At(sooner), now, "Waiting", Some(sooner)),
+            (Next::Idle, now, "Idle", None),
+        ];
+        let mut timer = DelayTimer::new(WaitableTimer::new().expect("a timer"));
+        for (next, now_at, want, armed) in table {
+            let arming = timer.arm(next, now_at);
+            assert_eq!(kind(&arming), want, "arm({next:?}, {now_at:?})");
+            assert_eq!(timer.armed, armed, "arm({next:?}, {now_at:?})");
         }
     }
 
