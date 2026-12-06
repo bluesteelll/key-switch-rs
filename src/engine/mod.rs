@@ -1129,6 +1129,30 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_and_a_chord_ask_nothing_of_the_foreground_for_an_unrelated_key() {
+        // Roadmap item 3.2: a key-down that cannot change a sequence or a
+        // chord must not ask its `when:`, because a title condition reads the
+        // foreground window's title on the hook thread (KS-08).
+        let mut bindings = crate::config::from_ron_str(
+            r#"( bindings: [
+                (sequence: (steps: ["F13", "F14"], max_gap_ms: 500), action: SwitchLanguage, when: TitleContains("no-such-title")),
+                (chord: (keys: ["F13", "F14"], window_ms: 50), action: ToggleCapsLock, when: TitleContains("no-such-title")),
+            ] )"#,
+        )
+        .expect("config parses");
+        sort_by_specificity(&mut bindings);
+        let mut engine = Engine::new();
+
+        let decision = engine.on_key(
+            KeyEvent::down(VK_A),
+            &bindings,
+            &ForegroundForbiddenEnv(Instant::now()),
+        );
+        assert!(decision.fire.is_empty(), "an unrelated key fires nothing");
+        assert!(!decision.suppress, "and passes");
+    }
+
+    #[test]
     fn a_blocker_when_condition_is_asked_only_once_its_hotkey_matches() {
         // An auto-blocker takes the `when:` of the bindings that ask for it
         // (KS-35). Asked before its hotkey matches, a title condition would
