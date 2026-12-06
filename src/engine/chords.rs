@@ -10,10 +10,8 @@
 //! late or missing timer changes no outcome.
 //!
 //! **Suppression**: every key-down of a key that belongs to a chord binding
-//! is suppressed, whether or not the chord completes. When it completes, the
-//! key-ups of the chord keys still held are suppressed too, except a key
-//! whose key-down reached the OS (pressed again while the binding's `when:`
-//! did not hold); the engine checks (KS-30). Keys of a chord that does
+//! is suppressed, whether or not the chord completes, and so are the
+//! auto-repeats and the key-up of each of them. Keys of a chord that does
 //! not complete are lost; there is no replay. Pick chord keys that are not
 //! part of normal typing.
 //!
@@ -61,10 +59,8 @@ pub(super) enum ChordOutcome {
     /// `pending`, whose number the engine stores with
     /// [`Chords::set_token`].
     Started { due: Instant, entry: usize },
-    /// The chord just completed: suppress the key, fire `action` and
-    /// suppress the key-ups of the keys in `keys`, the codes pressed for it,
-    /// that are still held and whose key-down did not pass.
-    Completed { action: BindAction, keys: Vec<u16> },
+    /// The chord just completed: suppress the key and fire `action`.
+    Completed { action: BindAction },
 }
 
 impl Chords {
@@ -108,7 +104,6 @@ impl Chords {
                 let done = self.pending.remove(index);
                 return ChordOutcome::Completed {
                     action: done.action,
-                    keys: done.seen.iter().map(|code| code.0).collect(),
                 };
             }
             return ChordOutcome::Pending;
@@ -228,7 +223,6 @@ mod tests {
             ChordOutcome::Completed {
                 // The action stored by the first key fires.
                 action: BindAction::SwitchLanguage,
-                keys: vec![VK_J.0, VK_K.0],
             }
         );
     }
@@ -338,26 +332,5 @@ mod tests {
             WINDOW,
         );
         assert_eq!(outcome, ChordOutcome::NotInChord);
-    }
-
-    #[test]
-    fn completed_reports_the_pressed_codes() {
-        let t0 = Instant::now();
-        let keys = specs(&[VK_SHIFT, VK_SPACE]);
-        let mut state = Chords::new();
-        state.on_key_down(
-            &down(VK_RSHIFT, t0),
-            &BindAction::SwitchLanguage,
-            &keys,
-            WINDOW,
-        );
-        let outcome = state.on_key_down(&down(VK_SPACE, t0), &BindAction::DoNothing, &keys, WINDOW);
-        assert_eq!(
-            outcome,
-            ChordOutcome::Completed {
-                action: BindAction::SwitchLanguage,
-                keys: vec![VK_RSHIFT.0, VK_SPACE.0],
-            }
-        );
     }
 }

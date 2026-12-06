@@ -212,9 +212,7 @@
 //!    for it, and the key is then marked as a swallowed repeat, whose key-up
 //!    is suppressed unless Windows has the key down (roadmap item 2.5);
 //!    once one passes, the key is marked passed. Actions still fire
-//!    on repeats as rule 4 says. A completed chord or sequence marks the
-//!    keys whose key-ups it swallows as blocked, but only keys still held
-//!    whose key-down did not pass (KS-30, KS-32).
+//!    on repeats as rule 4 says.
 //!
 //! On a key-up the key is released and its press resolves. A Hold whose
 //! deadline has passed resolves it: the press is left to the Hold's timer,
@@ -901,15 +899,9 @@ impl Engine {
                                 .timers
                                 .push(self.ids.request(TimerSlot::Sequence, seq, due));
                         }
-                        SequenceOutcome::Completed {
-                            action,
-                            last_step_keys,
-                        } => {
+                        SequenceOutcome::Completed { action } => {
                             decision.suppress = true;
                             decision.fire.push(action);
-                            for key in last_step_keys {
-                                self.keys.mark_completed(key);
-                            }
                         }
                     }
                 }
@@ -931,12 +923,9 @@ impl Engine {
                                 .timers
                                 .push(self.ids.request(TimerSlot::Chord, seq, due));
                         }
-                        ChordOutcome::Completed { action, keys } => {
+                        ChordOutcome::Completed { action } => {
                             decision.suppress = true;
                             decision.fire.push(action);
-                            for key in keys {
-                                self.keys.mark_completed(key);
-                            }
                         }
                     }
                 }

@@ -19,11 +19,10 @@
 //! no outcome.
 //!
 //! **Suppression** mirrors chords: every key-down that starts or advances a
-//! sequence is suppressed, and on completion the key-ups of the last step's
-//! non-modifier keys are suppressed too, for the keys still held whose
-//! key-down did not reach the OS (the engine checks; KS-32). If a sequence
-//! times out or breaks, the suppressed key-downs are lost; there is no
-//! replay. Don't bind sequences to keys used in normal typing.
+//! sequence is suppressed, and so are the auto-repeats and the key-up of
+//! each of them. If a sequence times out or breaks, the suppressed key-downs
+//! are lost; there is no replay. Don't bind sequences to keys used in normal
+//! typing.
 
 use std::time::{Duration, Instant};
 
@@ -34,7 +33,6 @@ use super::matching::{HeldKeys, combo_matches, names_modifier};
 use super::modifiers::ModifierSet;
 use crate::core::windows_actions::BindAction;
 use crate::data::key_combination::KeyCombination;
-use crate::data::key_spec::KeySpec;
 
 struct PendingSequence {
     steps: Vec<KeyCombination>,
@@ -65,13 +63,8 @@ pub(super) enum SequenceOutcome {
     /// the entry in `pending`, whose number the engine stores with
     /// [`Sequences::set_token`].
     Advanced { due: Instant, entry: usize },
-    /// The sequence completed: suppress the key-down, fire `action` and
-    /// suppress the key-ups of the keys in `last_step_keys` that are held
-    /// and whose key-down did not pass.
-    Completed {
-        action: BindAction,
-        last_step_keys: Vec<u16>,
-    },
+    /// The sequence completed: suppress the key-down and fire `action`.
+    Completed { action: BindAction },
 }
 
 impl Sequences {
@@ -113,7 +106,6 @@ impl Sequences {
                     let done = self.pending.remove(index);
                     return SequenceOutcome::Completed {
                         action: done.action,
-                        last_step_keys: last_step_keys(steps),
                     };
                 }
                 return SequenceOutcome::Advanced {
@@ -142,7 +134,6 @@ impl Sequences {
             if steps.len() == 1 {
                 return SequenceOutcome::Completed {
                     action: action.clone(),
-                    last_step_keys: last_step_keys(steps),
                 };
             }
 
@@ -178,28 +169,6 @@ impl Sequences {
     pub(super) fn is_live(&self, seq: u64) -> bool {
         self.pending.iter().any(|p| p.seq == seq)
     }
-}
-
-/// The keys whose key-ups a completed sequence swallows: the codes of the
-/// last step's non-modifier keys. A modifier in that step reached the OS on
-/// its key-down, unless it was the completing key, which the engine marks
-/// with the event itself; marking it here would swallow a key-up whose
-/// key-down the OS saw. The engine also skips a non-modifier key whose
-/// key-down passed, such as F14 pressed first for `["F14+F15", "F14+F16"]`.
-fn last_step_keys(steps: &[KeyCombination]) -> Vec<u16> {
-    steps
-        .last()
-        .map(|step| {
-            step.keys
-                .iter()
-                .filter(|key| key.modifier().is_none())
-                .filter_map(|key| match key {
-                    KeySpec::Key(vk) => Some(vk.0),
-                    KeySpec::AnySide(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -274,7 +243,6 @@ mod tests {
             outcome,
             SequenceOutcome::Completed {
                 action: BindAction::SwitchLanguage,
-                last_step_keys: vec![VK_G.0],
             }
         );
     }
@@ -397,10 +365,8 @@ mod tests {
             false,
         );
         match second {
-            SequenceOutcome::Completed { last_step_keys, .. } => {
-                // Ctrl's key-down reached the OS, so its key-up must too:
-                // only S is swallowed.
-                assert_eq!(last_step_keys, vec![VK_S.0]);
+            SequenceOutcome::Completed { action } => {
+                assert_eq!(action, BindAction::DoNothing);
             }
             other => panic!("expected completion, got {other:?}"),
         }
@@ -451,7 +417,6 @@ mod tests {
             outcome,
             SequenceOutcome::Completed {
                 action: BindAction::DoNothing,
-                last_step_keys: vec![VK_F14.0],
             }
         );
     }

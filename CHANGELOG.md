@@ -820,6 +820,15 @@ minor version; such entries sit under **Changed** and start with
   `engine::sequences::tests::a_key_of_a_modifier_only_step_waits`,
   `engine::scenarios::a_modifier_press_on_a_later_step_waits`,
   `engine::scenarios::ctrl_released_and_pressed_again_between_steps_completes`.
+- F1 of roadmap item 2.3 (roadmap item 3.2): a completed sequence or chord no
+  longer marks any key's key-up as swallowed. A key with no record, pressed
+  where the hook could not see it, had its auto-repeats and its key-up
+  swallowed by a completion, and a key whose swallowed auto-repeat was on
+  record lost its later repeats and stopped counting for the menu mask.
+  Suppression now follows the key's own key-down only: `KeyState::mark_completed`,
+  the key lists of the two outcomes and the two marking loops are gone. Tests:
+  `engine::scenarios::a_completed_chord_leaves_a_key_with_no_record_alone`,
+  `engine::scenarios::a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat`.
 - KS-01: `swch off` followed by `swch on` no longer leaves remapping dead.
   The keyboard and foreground hooks are installed once, on the daemon's
   main thread, and stay installed until it exits; they used to be removed
