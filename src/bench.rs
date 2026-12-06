@@ -847,8 +847,8 @@ fn r18_main_thread_read(count: usize) -> Vec<Duration> {
 /// R19 and R19w: the key-down and key-up callbacks of the unbound A,
 /// alternating and both timed, with fifty bindings: the key path with
 /// fifty bindings. The two rows are built the same way, so that the gate
-/// of p3-3.2-seq-chord-matching (R19w's p50 against R19's) compares
-/// like with like.
+/// of p3-3.2-seq-chord-matching (R19w's key-down mean against R19's)
+/// compares like with like.
 fn r19_unbound_key(bindings: Vec<Binding>, events: usize) -> Vec<Duration> {
     get_hook().update_bindings(bindings);
     let mut samples = Vec::with_capacity(events);
