@@ -1758,6 +1758,32 @@ fn an_unnamed_modifier_breaks_a_later_step() {
     .expect_total_fired(&[]);
 }
 
+#[test]
+fn a_later_step_does_not_match_with_a_modifier_only_step_0_names() {
+    // The exact-modifier rule at the next step of a pending entry, not
+    // only at step 0: Ctrl, which only step 0 names, is still held at S,
+    // so the step does not match, the entry is reset and S reaches the
+    // application. Without the rule the sequence would complete and
+    // swallow S.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+F13", "S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .down("F13")
+    .expect_suppressed()
+    .up("F13")
+    .expect_suppressed()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
 // ---- Trigger key (KS-04) ----
 
 #[test]
