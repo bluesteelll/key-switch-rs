@@ -601,22 +601,7 @@ impl MainThreadHandle {
     /// Asks the main thread to turn remapping on or off and waits up to
     /// [`REPLY_TIMEOUT`] for its answer: whether the switch changed.
     pub(crate) fn set_enabled(&self, enabled: bool) -> Result<bool, MainThreadError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        match self
-            .requests
-            .try_send(Request::SetEnabled { enabled, reply })
-        {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => return Err(MainThreadError::Busy),
-            Err(TrySendError::Disconnected(_)) => return Err(MainThreadError::ShuttingDown),
-        }
-        self.wake();
-        answer
-            .recv_timeout(REPLY_TIMEOUT)
-            .map_err(|error| match error {
-                RecvTimeoutError::Timeout => MainThreadError::NoAnswer,
-                RecvTimeoutError::Disconnected => MainThreadError::ShuttingDown,
-            })
+        Self::answer(self.send(|reply| Request::SetEnabled { enabled, reply })?)
     }
 
     /// Asks the main thread to make `bindings` the live list, with the
@@ -624,19 +609,7 @@ impl MainThreadHandle {
     /// to [`REPLY_TIMEOUT`] for it. On `NoAnswer` the reload stays queued
     /// and goes live when the main thread reaches it.
     pub(crate) fn reload(&self, bindings: Vec<Binding>) -> Result<(), MainThreadError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        match self.requests.try_send(Request::Reload { bindings, reply }) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => return Err(MainThreadError::Busy),
-            Err(TrySendError::Disconnected(_)) => return Err(MainThreadError::ShuttingDown),
-        }
-        self.wake();
-        answer
-            .recv_timeout(REPLY_TIMEOUT)
-            .map_err(|error| match error {
-                RecvTimeoutError::Timeout => MainThreadError::NoAnswer,
-                RecvTimeoutError::Disconnected => MainThreadError::ShuttingDown,
-            })
+        Self::answer(self.send(|reply| Request::Reload { bindings, reply })?)
     }
 
     /// Asks the main thread to reinstall the keyboard hook if it is still
@@ -646,11 +619,17 @@ impl MainThreadHandle {
         &self,
         request: ReinstallRequest,
     ) -> Result<Receiver<ReinstallOutcome>, MainThreadError> {
+        self.send(|reply| Request::ReinstallHook { request, reply })
+    }
+
+    /// Queues a request for the main thread and wakes it. A full queue is
+    /// `Busy`; a queue whose receiver is gone is `ShuttingDown`.
+    fn send<T>(
+        &self,
+        request: impl FnOnce(SyncSender<T>) -> Request,
+    ) -> Result<Receiver<T>, MainThreadError> {
         let (reply, answer) = mpsc::sync_channel(1);
-        match self
-            .requests
-            .try_send(Request::ReinstallHook { request, reply })
-        {
+        match self.requests.try_send(request(reply)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => return Err(MainThreadError::Busy),
             Err(TrySendError::Disconnected(_)) => return Err(MainThreadError::ShuttingDown),
@@ -659,6 +638,16 @@ impl MainThreadHandle {
         Ok(answer)
     }
 
+    /// Waits up to [`REPLY_TIMEOUT`] for the answer of a request made by
+    /// [`MainThreadHandle::send`].
+    fn answer<T>(answer: Receiver<T>) -> Result<T, MainThreadError> {
+        answer
+            .recv_timeout(REPLY_TIMEOUT)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => MainThreadError::NoAnswer,
+                RecvTimeoutError::Disconnected => MainThreadError::ShuttingDown,
+            })
+    }
     /// Ends the main loop: posts `WM_QUIT` to the main thread, which then
     /// removes the hooks itself.
     pub(crate) fn request_exit(&self) -> windows::core::Result<()> {
