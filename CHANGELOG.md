@@ -361,6 +361,11 @@ minor version; such entries sit under **Changed** and start with
 
 ### Changed
 
+- The menu mask key is sent in the same `SendInput` as the first
+  key-injecting action of its decision (roadmap item 3.1, KS-12);
+  `menu_mask_short` and `key_press_short` count a batch that was not
+  inserted whole.
+
 - One module builds and sends every key record, and `SendInput(` occurs on
   one line of `src` outside tests (roadmap item 3.1, KS-36).
 

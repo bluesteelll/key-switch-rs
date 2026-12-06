@@ -191,9 +191,6 @@ impl FastAction {
     /// The key this action presses, or `None` when it sends no key: what
     /// `carry_out` adds to its batch. Every arm is spelled out, so a new
     /// action does not compile until its place is decided.
-    // Its first production caller is `carry_out`, which batches from the
-    // next commit of this lane; until then only the tests read it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn strokes(&self) -> Option<VIRTUAL_KEY> {
         match self {
             FastAction::PressKey(vk) => Some(*vk),

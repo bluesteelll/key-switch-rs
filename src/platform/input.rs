@@ -297,14 +297,6 @@ pub(crate) fn send_press(vk: VIRTUAL_KEY) -> u32 {
     send_counted(&mut batch)
 }
 
-/// The menu mask key's key-down and key-up in a `SendInput` of their own. It
-/// lives for one commit: the mask then joins the batch of its decision.
-pub(crate) fn send_mask() -> u32 {
-    let mut batch = Batch::new();
-    batch.push_mask();
-    send_counted(&mut batch)
-}
-
 /// How many events of a `press_combo` batch `SendInput` inserted, of how
 /// many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +379,10 @@ pub(crate) enum Recorded {
         truncated: bool,
         sent: u32,
     },
+    /// A fast action that sends no key ran here.
+    NotInput,
+    /// An action was queued for the action executor.
+    Queued,
 }
 
 /// How many entries the record holds before it drops the oldest.
@@ -732,6 +728,18 @@ mod tests {
         assert_eq!(entries.len(), 1);
     }
 
+    /// An empty batch sends nothing, records nothing and bumps nothing
+    /// (cut D10): `carry_out` ends every decision with one.
+    #[test]
+    fn an_empty_batch_records_nothing() {
+        let _ = recorded();
+        let mut batch = Batch::new();
+        assert_eq!(send_counted(&mut batch), 0);
+        let (entries, dropped) = recorded();
+        assert!(entries.is_empty(), "{entries:?}");
+        assert_eq!(dropped, 0);
+    }
+
     /// `send_press` has a test caller, so it needs no dead-code allowance
     /// (K1-M5): one batch of the key-down and the key-up.
     #[test]
@@ -756,6 +764,7 @@ mod tests {
                     &[Stroke::key_down(VK_LEFT), Stroke::key_up(VK_LEFT)]
                 );
             }
+            other => panic!("a batch was expected, not {other:?}"),
         }
     }
 

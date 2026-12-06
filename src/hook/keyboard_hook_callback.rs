@@ -29,9 +29,9 @@
 //!    (roadmap item 2.5);
 //! 7. carries out the [`Decision`] after the borrow and the snapshot are
 //!    released, on this thread: first the menu mask key if
-//!    `Decision::mask` asks for it (`constants::MENU_MASK_VK` down and up in
-//!    one `SendInput`, tagged with the sentinel; roadmap item 1.2, KS-12),
-//!    then its actions in order. A fast action
+//!    `Decision::mask` asks for it (`constants::MENU_MASK_VK` down and up,
+//!    tagged with the sentinel, in the same `SendInput` as the first key
+//!    an action sends; roadmap item 1.2, KS-12), then its actions in order. A fast action
 //!    ([`FastAction`](crate::core::windows_actions::FastAction): `PressKey`, `Media`, `ToggleCapsLock`,
 //!    `SwitchLanguage*`, `PostMessage`) runs here, before the hook returns,
 //!    so that its output stays in order with the keys typed after it;
@@ -147,7 +147,6 @@ use windows::core::HRESULT;
 
 use crate::core::constants;
 use crate::core::executor::TargetWindow;
-use crate::core::windows_actions::BindAction;
 use crate::engine::{Decision, Env, InputSignal, KeyEvent, ModifierSet};
 use crate::hook::keyboard_hook::KeyboardHook;
 use crate::hook::main_thread::{
@@ -302,9 +301,10 @@ fn track_injected(hook: &KeyboardHook, wparam: WPARAM, vk_code: u32) {
 }
 
 /// Carries out a decision on the calling thread, outside the main state's
-/// borrow: first the menu mask key if it asks for one, then its actions in
-/// order (see [`dispatch`]). The mask belongs to the event being decided, so
-/// it goes ahead of every key an action sends. Runs in the hook callback and
+/// borrow: the menu mask key if it asks for one, then its actions in
+/// order. The strokes of one decision go out in as few `SendInput` calls
+/// as their order allows: the mask and the keys of the actions before the
+/// next non-input action share one batch. Runs in the hook callback and
 /// in the main loop's timer drain.
 ///
 /// Whether an action ran on this thread: the menu mask key or a fast
@@ -321,38 +321,53 @@ pub(crate) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
         timers: _,
         mask,
     } = decision;
+    // An ordinary key asks for nothing: no batch is built at all.
+    if !mask && fire.is_empty() {
+        return false;
+    }
+
     let mut ran_action = false;
+    let mut batch = input::Batch::new();
     if mask {
-        input::send_mask();
+        batch.push_mask();
         ran_action = true;
     }
     for action in fire {
-        if dispatch(hook, action) {
-            ran_action = true;
+        match action.as_fast() {
+            Some(fast) => match fast.strokes() {
+                Some(vk) => {
+                    // A press is never split between two calls: a full
+                    // batch is sent first, and an emptied batch takes it.
+                    while !batch.push_press(vk) {
+                        input::send_counted(&mut batch);
+                    }
+                    ran_action = true;
+                }
+                None => {
+                    // A non-input action must not run while a batch is
+                    // pending: its `PostMessageW` could be handled by the
+                    // target before the keys decided before it.
+                    input::send_counted(&mut batch);
+                    fast.run();
+                    #[cfg(test)]
+                    input::record(input::Recorded::NotInput);
+                    ran_action = true;
+                }
+            },
+            None => {
+                // A slow action must not be queued behind an unsent batch,
+                // for the same reason. Neither waits: a queue that is full
+                // or an executor that has stopped is counted by `submit`.
+                input::send_counted(&mut batch);
+                let target = TargetWindow::for_action(&action);
+                let _ = hook.submit(action, target);
+                #[cfg(test)]
+                input::record(input::Recorded::Queued);
+            }
         }
     }
+    input::send_counted(&mut batch);
     ran_action
-}
-
-/// Runs a fast action here, or queues a slow one for the action executor
-/// with the window a macro acts on. Neither waits: a queue that is full or
-/// an executor that has stopped is counted by `submit`, and `Closed` means
-/// no executor is attached, at startup or exit.
-///
-/// Whether a fast action ran here: a slow one is queued for the executor
-/// and runs there, so it does not count (roadmap item 3.5).
-fn dispatch(hook: &KeyboardHook, action: BindAction) -> bool {
-    match action.as_fast() {
-        Some(fast) => {
-            fast.run();
-            true
-        }
-        None => {
-            let target = TargetWindow::for_action(&action);
-            let _ = hook.submit(action, target);
-            false
-        }
-    }
 }
 
 pub(crate) unsafe extern "system" fn keyboard_hook_callback(
@@ -1046,6 +1061,316 @@ mod tests {
             Executor::start(runner, capacity, leaked_counters()).expect("the executor starts");
         hook.attach_executor(Some(executor.handle()));
         (hook, executor)
+    }
+
+    /// The mask joins the first key batch of its decision (cut D10, scope
+    /// A6): one `SendInput` holds the mask key and the key the action
+    /// presses, in that order.
+    #[test]
+    fn carry_out_sends_the_mask_and_the_first_key_in_one_batch() {
+        fn strokes_of(entry: input::Recorded) -> Vec<input::Stroke> {
+            match entry {
+                input::Recorded::Batch { strokes, len, .. } => {
+                    strokes[..len.min(input::BATCH_CAPACITY)].to_vec()
+                }
+                other => panic!("a batch was expected, not {other:?}"),
+            }
+        }
+
+        let hook = KeyboardHook::new();
+        let _ = input::recorded();
+        carry_out(
+            &hook,
+            Decision {
+                mask: true,
+                fire: vec![BindAction::PressKey(VK_LEFT)],
+                ..Decision::default()
+            },
+        );
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0, "the record dropped an entry");
+        let batches: Vec<Vec<input::Stroke>> = entries.into_iter().map(strokes_of).collect();
+        assert_eq!(
+            batches,
+            [vec![
+                input::Stroke::key_down(VIRTUAL_KEY(0xE8)),
+                input::Stroke::key_up(VIRTUAL_KEY(0xE8)),
+                input::Stroke::key_down(VK_LEFT),
+                input::Stroke::key_up(VK_LEFT),
+            ]],
+            "one batch holds the mask key and the key the action presses"
+        );
+    }
+
+    /// The order of a decision with a non-input action in the middle (cut
+    /// D10, scope A6): the mask and the keys before it share one batch, the
+    /// non-input action ends that batch, and the keys after it start the
+    /// next one.
+    #[test]
+    fn carry_out_keeps_the_order_of_a_decision_with_a_posted_message() {
+        let hook = KeyboardHook::new();
+        let _ = input::recorded();
+        carry_out(
+            &hook,
+            Decision {
+                mask: true,
+                fire: vec![
+                    BindAction::PressKey(VK_LEFT),
+                    BindAction::PostMessage {
+                        msg: WM_NULL,
+                        wparam: 0,
+                        lparam: 0,
+                    },
+                    BindAction::PressKey(VK_HOME),
+                ],
+                ..Decision::default()
+            },
+        );
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0, "the record dropped an entry");
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        match (&entries[0], &entries[1], &entries[2]) {
+            (
+                input::Recorded::Batch {
+                    strokes: first,
+                    len: 4,
+                    ..
+                },
+                input::Recorded::NotInput,
+                input::Recorded::Batch {
+                    strokes: second,
+                    len: 2,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    &first[..4],
+                    &[
+                        input::Stroke::key_down(VIRTUAL_KEY(0xE8)),
+                        input::Stroke::key_up(VIRTUAL_KEY(0xE8)),
+                        input::Stroke::key_down(VK_LEFT),
+                        input::Stroke::key_up(VK_LEFT)
+                    ]
+                );
+                assert_eq!(
+                    &second[..2],
+                    &[
+                        input::Stroke::key_down(VK_HOME),
+                        input::Stroke::key_up(VK_HOME)
+                    ]
+                );
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
+    }
+
+    /// `mask: false` sends no mask stroke (cut D10), whatever the decision
+    /// fires.
+    #[test]
+    fn carry_out_sends_no_mask_stroke_when_the_decision_asks_for_none() {
+        let hook = KeyboardHook::new();
+        let _ = input::recorded();
+        carry_out(
+            &hook,
+            Decision {
+                mask: false,
+                fire: vec![
+                    BindAction::PressKey(VK_LEFT),
+                    BindAction::PostMessage {
+                        msg: WM_NULL,
+                        wparam: 0,
+                        lparam: 0,
+                    },
+                    BindAction::PressKey(VK_HOME),
+                ],
+                ..Decision::default()
+            },
+        );
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0, "the record dropped an entry");
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        for entry in &entries {
+            if let input::Recorded::Batch { strokes, len, .. } = entry {
+                for stroke in &strokes[..(*len).min(input::BATCH_CAPACITY)] {
+                    assert!(
+                        !matches!(stroke, input::Stroke::Key { vk, .. } if vk.0 == 0xE8),
+                        "a mask stroke went out: {stroke:?}"
+                    );
+                }
+            }
+        }
+        match (&entries[0], &entries[2]) {
+            (
+                input::Recorded::Batch {
+                    strokes: first,
+                    len: 2,
+                    ..
+                },
+                input::Recorded::Batch {
+                    strokes: second,
+                    len: 2,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    &first[..2],
+                    &[
+                        input::Stroke::key_down(VK_LEFT),
+                        input::Stroke::key_up(VK_LEFT)
+                    ]
+                );
+                assert_eq!(
+                    &second[..2],
+                    &[
+                        input::Stroke::key_down(VK_HOME),
+                        input::Stroke::key_up(VK_HOME)
+                    ]
+                );
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
+    }
+
+    /// A decision with only a non-input action records one `NotInput` and no
+    /// batch (cut D10).
+    #[test]
+    fn a_decision_with_only_a_non_input_action_records_no_batch() {
+        let hook = KeyboardHook::new();
+        let _ = input::recorded();
+        carry_out(
+            &hook,
+            Decision {
+                fire: vec![BindAction::DoNothing],
+                ..Decision::default()
+            },
+        );
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0, "the record dropped an entry");
+        assert_eq!(entries, [input::Recorded::NotInput]);
+    }
+
+    /// A decision whose actions overflow the batch sends the overflowing
+    /// press whole in a second batch (cut D2, D10): a press is never split
+    /// between two `SendInput` calls.
+    #[test]
+    fn a_decision_that_overflows_sends_the_whole_press_in_a_second_batch() {
+        let hook = KeyboardHook::new();
+        let _ = input::recorded();
+        let fire: Vec<BindAction> = (0..8).map(|_| BindAction::PressKey(VK_LEFT)).collect();
+        carry_out(
+            &hook,
+            Decision {
+                mask: true,
+                fire,
+                ..Decision::default()
+            },
+        );
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0, "the record dropped an entry");
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        match (&entries[0], &entries[1]) {
+            (
+                input::Recorded::Batch {
+                    strokes: first,
+                    len: 16,
+                    ..
+                },
+                input::Recorded::Batch {
+                    strokes: second,
+                    len: 2,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    &first[..2],
+                    &[
+                        input::Stroke::key_down(VIRTUAL_KEY(0xE8)),
+                        input::Stroke::key_up(VIRTUAL_KEY(0xE8))
+                    ]
+                );
+                for pair in first[2..16].chunks(2) {
+                    assert_eq!(
+                        pair,
+                        &[
+                            input::Stroke::key_down(VK_LEFT),
+                            input::Stroke::key_up(VK_LEFT)
+                        ]
+                    );
+                }
+                assert_eq!(
+                    &second[..2],
+                    &[
+                        input::Stroke::key_down(VK_LEFT),
+                        input::Stroke::key_up(VK_LEFT)
+                    ]
+                );
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
+    }
+
+    /// The two counters count a batch kind, once per batch (cut D11): a
+    /// short batch that carried the mask bumps `menu_mask_short`, one that
+    /// carried a key press bumps `key_press_short`, a batch of both bumps
+    /// both once, and a second batch of the same decision carries only its
+    /// own kinds.
+    #[test]
+    fn a_short_batch_bumps_the_counter_of_each_kind_it_carried() {
+        let hook = KeyboardHook::new();
+        let mask = counters::COUNTERS.get(Counter::MenuMaskShort);
+        let key = counters::COUNTERS.get(Counter::KeyPressShort);
+
+        // A mask batch alone.
+        input::force_sent(Some(1));
+        let mut batch = input::Batch::new();
+        batch.push_mask();
+        input::send_counted(&mut batch);
+        assert_eq!(counters::COUNTERS.get(Counter::MenuMaskShort), mask + 1);
+        assert_eq!(counters::COUNTERS.get(Counter::KeyPressShort), key);
+
+        // A key batch alone.
+        let mut batch = input::Batch::new();
+        batch.push_press(VK_LEFT);
+        input::send_counted(&mut batch);
+        assert_eq!(counters::COUNTERS.get(Counter::MenuMaskShort), mask + 1);
+        assert_eq!(counters::COUNTERS.get(Counter::KeyPressShort), key + 1);
+
+        // A batch of both kinds bumps both, once each.
+        let mut batch = input::Batch::new();
+        batch.push_mask();
+        batch.push_press(VK_LEFT);
+        input::send_counted(&mut batch);
+        assert_eq!(counters::COUNTERS.get(Counter::MenuMaskShort), mask + 2);
+        assert_eq!(counters::COUNTERS.get(Counter::KeyPressShort), key + 2);
+
+        // A whole count bumps nothing, and neither does an empty batch.
+        input::force_sent(None);
+        let mut batch = input::Batch::new();
+        batch.push_mask();
+        batch.push_press(VK_LEFT);
+        assert_eq!(input::send_counted(&mut batch), 4);
+        let mut empty = input::Batch::new();
+        assert_eq!(input::send_counted(&mut empty), 0);
+        assert_eq!(counters::COUNTERS.get(Counter::MenuMaskShort), mask + 2);
+        assert_eq!(counters::COUNTERS.get(Counter::KeyPressShort), key + 2);
+
+        // A decision that overflows into two batches: the first carries the
+        // mask, the second does not, so a short count of both bumps
+        // `menu_mask_short` once and `key_press_short` twice.
+        input::force_sent(Some(1));
+        let fire: Vec<BindAction> = (0..8).map(|_| BindAction::PressKey(VK_LEFT)).collect();
+        carry_out(
+            &hook,
+            Decision {
+                mask: true,
+                fire,
+                ..Decision::default()
+            },
+        );
+        input::force_sent(None);
+        assert_eq!(counters::COUNTERS.get(Counter::MenuMaskShort), mask + 3);
+        assert_eq!(counters::COUNTERS.get(Counter::KeyPressShort), key + 4);
+        let _ = input::recorded();
     }
 
     #[test]
