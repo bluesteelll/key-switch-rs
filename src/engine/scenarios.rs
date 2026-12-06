@@ -3582,6 +3582,54 @@ fn held_hold_binding_with_repeating_action_fires_once_across_many_repeats() {
 }
 
 #[test]
+fn held_hold_binding_with_repeating_action_fires_once_when_one_repeat_is_followed_by_quiet() {
+    // The pin above sends ten repeats 33 ms apart, so a repeat that re-armed
+    // the Hold is always replaced before its term can elapse. One repeat and
+    // then quiet leaves that term free to fire, which is what a slow
+    // auto-repeat rate does.
+    let back = BindAction::PressKey(VK_BACK);
+    let scenario = Scenario::from_ron(
+        r#"( bindings: [ (keys: "F13", action: PressKey("Backspace"), trigger: Hold(200)) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .advance_ms(500)
+    .expect_fired(std::slice::from_ref(&back));
+    scenario
+        .repeat("F13")
+        .expect_suppressed()
+        .advance_ms(400)
+        .up("F13")
+        .expect_suppressed()
+        .expect_total_fired(std::slice::from_ref(&back));
+}
+
+#[test]
+fn a_repeat_inside_the_double_tap_window_does_not_restart_it() {
+    // A repeat inside the DoubleTap term is not a second press: the window
+    // the key-down opened still closes at +600 ms, so a press at +700 ms is
+    // a new first press and fires nothing.
+    Scenario::from_ron(
+        r#"( bindings: [ (keys: "F13", action: PressKey("Backspace"), trigger: DoubleTap(600)) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .advance_ms(300)
+    .repeat("F13")
+    .expect_suppressed()
+    .advance_ms(100)
+    .up("F13")
+    .expect_suppressed()
+    .advance_ms(300)
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
 fn a_repeat_of_a_sequence_step_does_not_count_as_the_next_step() {
     // Both steps are the same key, so a repeat that reached the sequence
     // would complete it from a single physical press (KS-10, KS-06).
