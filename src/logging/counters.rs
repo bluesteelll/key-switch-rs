@@ -7,9 +7,13 @@
 //! reports the counts every minute and at every flush (roadmap item 1.7).
 //! The callback also records how long it ran; the longest run since the
 //! last report is reported with the counts, and on its own once it reaches
-//! [`SLOW_CALLBACK`] (roadmap item 2.1). The report is a warning while a
-//! counter that warns, or that slow callback, is in it, and information
-//! when only `hook_late` is (roadmap item 2.5).
+//! [`SLOW_CALLBACK`] (roadmap item 2.1). A callback of [`CALLBACK_BUDGET`]
+//! or more is counted as well, in `callback_over_budget` or
+//! `callback_over_budget_with_action` (roadmap item 3.5): one comparison
+//! per callback, and one atomic RMW only for a callback that passed the
+//! budget. The report is a warning while a counter that warns, or that
+//! slow callback, is in it, and information when only `hook_late` or the
+//! two over-budget counters are (roadmap items 2.5 and 3.5).
 
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
