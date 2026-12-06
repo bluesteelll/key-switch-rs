@@ -931,6 +931,120 @@ fn r19e_engine(samples: usize, events: usize) -> Vec<Duration> {
     measured
 }
 
+/// The foreground window, or `None` when there is none.
+fn foreground_window() -> Option<HWND> {
+    // SAFETY: GetForegroundWindow takes no arguments and reads no memory
+    // of ours; with no foreground window it returns a null handle.
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_invalid()).then_some(window)
+}
+
+/// R17f: one `GetForegroundWindow`, the mean of 1000 calls per sample:
+/// what a foreground read costs before it reads anything. The flag says
+/// whether an untimed read before the samples and one after them both
+/// found a window, that is, whether the row timed the read and not its
+/// failure.
+fn r17f_foreground_window(count: usize) -> (Vec<Duration>, bool) {
+    let reads = || foreground_window().is_some();
+    let before = reads();
+    let samples = per_call(count, 1000, || {
+        std::hint::black_box(foreground_window());
+    });
+    (samples, before && reads())
+}
+
+/// The message R17p posts to its window.
+const R17P_MESSAGE: u32 = WM_APP + 0x17;
+
+/// The class of R17p's window, registered for the row only.
+const R17P_CLASS: windows::core::PCWSTR = w!("ks-bench-r17p");
+
+/// R17p's window procedure: it passes every message on, so that the
+/// post costs what a post to a window of another process costs.
+unsafe extern "system" fn r17p_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: passes the message on with the exact arguments the system
+    // gave this window procedure.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// R17p: one `PostMessageW` to a message-only window of the bench
+/// thread, `count` times: what a `SwitchLanguage` or a `PostMessage`
+/// action costs on the hook path. The queue is drained after every post,
+/// outside the timing, so that the row times the post and not the drain.
+fn r17p_post_message(count: usize) -> Vec<Duration> {
+    // SAFETY: a null module name asks for the handle of the file that made
+    // this process; the call reads no memory of ours.
+    let instance = HINSTANCE::from(
+        unsafe { GetModuleHandleW(None) }.expect("invariant: the module handle is known"),
+    );
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(r17p_proc),
+        hInstance: instance,
+        lpszClassName: R17P_CLASS,
+        ..Default::default()
+    };
+    // SAFETY: `class` is a local that outlives the call, which only reads
+    // it; its procedure is a 'static extern "system" fn and its name a
+    // static wide literal.
+    assert_ne!(
+        unsafe { RegisterClassW(&class) },
+        0,
+        "the R17p class is registered"
+    );
+    // SAFETY: the class was registered above with this module handle; the
+    // window name is null and no creation data is passed; HWND_MESSAGE
+    // makes a message-only window that no other process enumerates or
+    // sends input to.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            R17P_CLASS,
+            None,
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .expect("invariant: the R17p window is created");
+    let mut msg = MSG::default();
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        let begun = Instant::now();
+        // SAFETY: `hwnd` is this thread's own window, alive until it is
+        // destroyed below; the message carries no pointer.
+        unsafe {
+            PostMessageW(Some(hwnd), R17P_MESSAGE, WPARAM(0), LPARAM(0))
+                .expect("invariant: the R17p window takes a posted message");
+        }
+        samples.push(begun.elapsed());
+        // SAFETY: `msg` is a local that outlives the calls, which write
+        // and read it and take the message from this thread's own queue.
+        unsafe {
+            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    // SAFETY: `hwnd` is this thread's window, destroyed once, here; the
+    // class has no window left once it is, so it can be unregistered.
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(R17P_CLASS, Some(instance));
+    }
+    samples
+}
+
 /// A requester for the watchdog rows that keeps every request unanswered;
 /// with the heartbeat moving at every call, none is expected.
 struct Unanswered(Mutex<Vec<mpsc::SyncSender<ReinstallOutcome>>>);
@@ -1781,6 +1895,8 @@ fn latency_bench() {
     let foreground = unsafe { GetForegroundWindow() };
     let (r17c, r17c_read) = r17c_class_atom(foreground, 2_000);
     let (r17g, r17g_read) = r17g_focus_window(foreground, 2_000);
+    let (r17f, r17f_read) = r17f_foreground_window(2_000);
+    let r17p = r17p_post_message(2_000);
     rows.extend([
         Row {
             id: "R17c",
@@ -1799,6 +1915,20 @@ fn latency_bench() {
                 "NOT MEASURED, the focus read failed (no foreground window, or it went away): focus_window_of, per call"
             },
             samples: r17g,
+        },
+        Row {
+            id: "R17f",
+            what: if r17f_read {
+                "GetForegroundWindow, per call (mean of 1000 per sample)"
+            } else {
+                "NOT MEASURED, there was no foreground window: GetForegroundWindow, per call"
+            },
+            samples: r17f,
+        },
+        Row {
+            id: "R17p",
+            what: "PostMessageW to the bench's own message-only window, drained outside the timing",
+            samples: r17p,
         },
         Row {
             id: "R27",
