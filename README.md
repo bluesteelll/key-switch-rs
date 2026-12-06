@@ -411,7 +411,7 @@ Examples:
 ( chord: (keys: ["F13", "F14"], window_ms: 50),
   action: PressKey("Escape") )
 
-// Multi-step Emacs-style save (Ctrl held throughout)
+// Multi-step Emacs-style save (Ctrl may be released between the steps)
 ( sequence: (steps: ["Ctrl+X", "Ctrl+S"], max_gap_ms: 1000),
   action: ToggleCapsLock )
 ```

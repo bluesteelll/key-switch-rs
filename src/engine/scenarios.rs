@@ -1633,6 +1633,38 @@ fn ctrl_released_and_pressed_again_between_steps_completes() {
     .expect_total_fired(&[BindAction::SwitchLanguage]);
 }
 
+#[test]
+fn a_sided_wait_does_not_survive_the_other_side_of_the_family() {
+    // A pin, not a red: the wait is sided and the match is not, so for
+    // ["F13", "LShift+F14"] RShift still resets the entry and F14 then
+    // passes, although holding both Shifts would have completed the step.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "LShift+F14"]), action: SwitchLanguage) ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("RShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("RShift")
+    .expect_passed()
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
 // ---- Trigger key (KS-04) ----
 
 #[test]

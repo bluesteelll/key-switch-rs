@@ -793,6 +793,16 @@ minor version; such entries sit under **Changed** and start with
   `engine::scenarios::a_rollover_key_does_not_complete_a_sequence`,
   `engine::scenarios::a_rollover_key_does_not_rearm_a_sequence`,
   `engine::scenarios::a_modifier_pressed_after_a_step_does_not_start_the_sequence`.
+- KS-16 (roadmap item 3.2): a key-down of a modifier the next step names no
+  longer aborts a pending sequence. For `["F13","Ctrl+S"]`, Ctrl after F13
+  now passes and the entry waits with its deadline unchanged, so `Ctrl+S`
+  completes; the modifier may also be released and pressed again between
+  the steps. A modifier the step does not name still resets the entry, and
+  the wait is sided: for `["F13","LShift+F14"]` RShift resets it. Tests:
+  `engine::sequences::tests::sequence_modifier_press_aborts_pending`,
+  `engine::sequences::tests::a_key_of_a_modifier_only_step_waits`,
+  `engine::scenarios::a_modifier_press_on_a_later_step_waits`,
+  `engine::scenarios::ctrl_released_and_pressed_again_between_steps_completes`.
 - KS-01: `swch off` followed by `swch on` no longer leaves remapping dead.
   The keyboard and foreground hooks are installed once, on the daemon's
   main thread, and stay installed until it exits; they used to be removed

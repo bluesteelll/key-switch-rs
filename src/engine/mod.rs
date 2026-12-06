@@ -243,10 +243,6 @@
 //! between. An Alt or Win whose key-down was swallowed, this event's
 //! included, does not count. A `MaskOnly` auto-blocker also asks for the
 //! mask on events that pass (rule 4). A timer never asks for the mask.
-//!
-//! The known defects of these rules are listed in the audit and are fixed in
-//! later roadmap items, each with a scenario test: the sequence rule that
-//! lets a modifier press abort a pending step (KS-16).
 
 #![forbid(unsafe_code)]
 
@@ -896,6 +892,7 @@ impl Engine {
                         *max_gap,
                     ) {
                         SequenceOutcome::NotMatching => {}
+                        SequenceOutcome::Waiting => {}
                         SequenceOutcome::Advanced { due, entry } => {
                             self.sequences.set_token(entry, seq);
                             decision.suppress = true;

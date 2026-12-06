@@ -26,7 +26,10 @@
 use std::time::{Duration, Instant};
 
 use super::KeyDown;
-use super::matching::{HeldKeys, is_trigger_key, keys_down};
+use super::matching::{HeldKeys, is_trigger_key, keys_down, names_modifier};
+// The engine's eleven modifier codes (`engine::modifiers`), not the
+// four families of `data::key_spec::ModifierSet`.
+use super::modifiers::ModifierSet;
 use crate::core::windows_actions::BindAction;
 use crate::data::key_combination::KeyCombination;
 use crate::data::key_spec::KeySpec;
@@ -51,6 +54,10 @@ pub(super) struct Sequences {
 pub(super) enum SequenceOutcome {
     /// This key-down does not match the binding's first (or current) step.
     NotMatching,
+    /// A key-down of a modifier the next step names: the entry waits.
+    /// Nothing is suppressed, nothing fires, no timer is asked for, the
+    /// deadline does not move and no pending entry changes.
+    Waiting,
     /// The sequence started or advanced: suppress the key-down, and start
     /// its expiry timer, due at the new deadline. `entry` is the index of
     /// the entry in `pending`, whose number the engine stores with
@@ -110,6 +117,15 @@ impl Sequences {
                     due: entry.expires_at,
                     entry: index,
                 };
+            }
+            // A key-down of a modifier the next step names: the entry waits
+            // for it. Nothing is suppressed, no timer is asked for and the
+            // deadline does not move.
+            if next_step < steps.len()
+                && ModifierSet::ALL.contains(key_down.vk)
+                && names_modifier(&steps[next_step], key_down.vk)
+            {
+                return SequenceOutcome::Waiting;
             }
             // Mismatch: abort this pending entry. The code below then checks
             // whether the same key-down starts the sequence afresh.
@@ -498,8 +514,8 @@ mod tests {
             GAP,
         );
         assert!(
-            !matches!(outcome, SequenceOutcome::Completed { .. }),
-            "the modifier press must not complete the sequence: {outcome:?}"
+            matches!(outcome, SequenceOutcome::Waiting),
+            "the modifier press waits: {outcome:?}"
         );
         assert!(
             state.is_live(7),
@@ -544,8 +560,8 @@ mod tests {
             GAP,
         );
         assert!(
-            !matches!(outcome, SequenceOutcome::Completed { .. }),
-            "the first key of the step must not complete it: {outcome:?}"
+            matches!(outcome, SequenceOutcome::Waiting),
+            "the first key of the step waits: {outcome:?}"
         );
         assert!(
             state.is_live(8),

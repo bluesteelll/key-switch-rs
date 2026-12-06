@@ -66,6 +66,16 @@ pub(super) fn is_trigger_key(combo: &KeyCombination, pressed: VIRTUAL_KEY) -> bo
         .any(|key| key.accepts(pressed) && (key.modifier().is_none() || combo.is_modifier_only()))
 }
 
+/// Whether `vk` is a modifier code that one of `combo`'s keys accepts.
+/// Sided, as the key specs are: `"LCtrl+S"` does not name `RCtrl`, and
+/// `"Ctrl+S"` names either.
+pub(super) fn names_modifier(combo: &KeyCombination, vk: VIRTUAL_KEY) -> bool {
+    combo
+        .keys
+        .iter()
+        .any(|key| key.modifier().is_some() && key.accepts(vk))
+}
+
 /// Whether the key-down of `pressed`, with `held` the keys held after it,
 /// fires or arms `combo`: `pressed` is a trigger key, every key of the
 /// combo is held on its side, and the modifier families held are exactly
