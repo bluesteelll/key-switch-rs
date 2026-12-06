@@ -483,6 +483,44 @@ mod tests {
     }
 
     #[test]
+    fn a_callback_of_the_budget_is_over_it() {
+        // Roadmap item 3.5: the budget of the hot path is 100 us, so a
+        // callback of 100 us or more is over it.
+        assert!(!over_budget(Duration::from_micros(99)), "99 us is inside");
+        assert!(over_budget(Duration::from_micros(100)), "100 us is over");
+        assert!(over_budget(Duration::from_micros(101)), "101 us is over");
+        assert!(!over_budget(Duration::ZERO), "no time is inside");
+    }
+
+    #[test]
+    fn the_over_budget_counters_are_named_and_do_not_warn() {
+        assert_eq!(
+            Counter::CallbackOverBudget.to_string(),
+            "callback_over_budget"
+        );
+        assert_eq!(
+            Counter::CallbackOverBudgetWithAction.to_string(),
+            "callback_over_budget_with_action"
+        );
+        assert!(!Counter::CallbackOverBudget.warns());
+        assert!(!Counter::CallbackOverBudgetWithAction.warns());
+
+        let counters = Counters::new();
+        counters.bump(Counter::CallbackOverBudget);
+        let report = summary(&counters.take()).expect("a count makes a report");
+        assert!(
+            report.text.contains("callback_over_budget=1"),
+            "{}",
+            report.text
+        );
+        assert!(
+            !report.warns,
+            "an over-budget callback is evidence, not a warning: {}",
+            report.text
+        );
+    }
+
+    #[test]
     fn counter_names_are_snake_case() {
         let names: Vec<String> = Counter::ALL.iter().map(Counter::to_string).collect();
         assert_eq!(
