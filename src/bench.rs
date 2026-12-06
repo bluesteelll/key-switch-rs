@@ -127,6 +127,32 @@
 //!   the executor's pass to end, so no sample follows an idle wait. Bound:
 //!   p50 at most R27's p50 plus 1.0 us, and at most 20 us.
 //!
+//! - R19: the key-down and key-up callbacks of the unbound A with a
+//!   fifty-binding config, alternating and both timed: the key path with
+//!   fifty bindings (roadmap item 3.5). It gates on p99 at most 100 us.
+//! - R19b: the key-down callback of F5, whose binding wins because its
+//!   `when:` holds: a decided key with fifty bindings. Each key-up is
+//!   called, not timed.
+//! - R19c: the key-down callback of F9, the first key of the chord of
+//!   F9+F10, which was started before the samples: a pending chord key,
+//!   suppressed, with no timer armed inside the timed region. Each key-up
+//!   is called, not timed.
+//! - R19w: R19 with the same fifty bindings and four title conditions on
+//!   the chords and the sequences: what the before-match `when:` costs
+//!   every key. The title is read through the main thread's foreground
+//!   cache, the source the engine reads, and a row whose foreground window
+//!   has no title is reported as NOT MEASURED, so that it cannot pass
+//!   without having measured the title path.
+//! - R19e: `Engine::on_key` over the bench's typing script with the
+//!   fifty-binding config, batch-timed: the mean of 1000 events per
+//!   sample, a fresh engine per sample, because R1-R3 sit at the 0.1 us
+//!   `Instant` floor. Evidence.
+//! - R17f: one `GetForegroundWindow`, the mean of 1000 calls per sample:
+//!   what a foreground read costs before it reads anything. Evidence.
+//! - R17p: one `PostMessageW` to the bench's own message-only window,
+//!   drained outside the timing: what a `SwitchLanguage` or a
+//!   `PostMessage` action costs on the hook path. Evidence.
+//!
 //! Every event the callback rows hand the callback carries the tick count
 //! as its time stamp, as Windows' events do, and an injected one the
 //! `LLKHF_INJECTED` flag as well.
@@ -161,7 +187,7 @@ use crate::config::from_ron_str;
 use crate::core::constants::injected_sentinel;
 use crate::core::executor::testing::{FakeDesk, FakeRunner, leaked_counters};
 use crate::core::executor::{Executor, QUEUE_CAPACITY};
-use crate::core::windows_actions::BindAction;
+use crate::core::windows_actions::{BindAction, fast_actions_run};
 use crate::data::binding::{Binding, BlockerMode};
 use crate::data::condition::Condition;
 use crate::data::key_combination::KeyCombination;
@@ -805,6 +831,104 @@ fn r18_main_thread_read(count: usize) -> Vec<Duration> {
         assert_eq!(read, Some(true), "a note makes the read due");
     }
     samples
+}
+
+/// R19 and R19w: the key-down and key-up callbacks of the unbound A,
+/// alternating and both timed, with fifty bindings: the key path with
+/// fifty bindings. The two rows are built the same way, so that the gate
+/// of p3-3.2-seq-chord-matching (R19w's p50 against R19's) compares
+/// like with like.
+fn r19_unbound_key(bindings: Vec<Binding>, events: usize) -> Vec<Duration> {
+    get_hook().update_bindings(bindings);
+    let mut samples = Vec::with_capacity(events);
+    for msg in [WM_KEYDOWN, WM_KEYUP].iter().cycle().take(events) {
+        let begun = Instant::now();
+        std::hint::black_box(call_keyboard_callback(VK_A, *msg));
+        samples.push(begun.elapsed());
+    }
+    samples
+}
+
+/// R19b: the key-down callback of F5, whose binding wins because its
+/// `when:` holds on any machine but one running `no-such.exe`: a
+/// decided key with fifty bindings. Each key-up is called, not timed, and
+/// the recorded fast action is drained after every sample, so that the
+/// row does not measure the growth of the list of recorded actions.
+fn r19b_conditional_key_down(events: usize) -> Vec<Duration> {
+    get_hook().update_bindings(budget_bindings());
+    let mut samples = Vec::with_capacity(events);
+    for _ in 0..events {
+        let begun = Instant::now();
+        std::hint::black_box(call_keyboard_callback(VK_F5, WM_KEYDOWN));
+        samples.push(begun.elapsed());
+        call_keyboard_callback(VK_F5, WM_KEYUP);
+        let _ = fast_actions_run();
+    }
+    samples
+}
+
+/// R19c: the key-down callback of F9, the first key of the chord of
+/// F9+F10. The chord is started before the samples, outside the timing:
+/// a `Started` chord arms a waitable timer on the main thread, and every
+/// sample after it is the same work (a pending chord key, suppressed, with
+/// no timer armed). Each key-up is called, not timed.
+fn r19c_chord_key_down(events: usize) -> Vec<Duration> {
+    get_hook().update_bindings(budget_bindings());
+    call_keyboard_callback(VK_F9, WM_KEYDOWN);
+    call_keyboard_callback(VK_F9, WM_KEYUP);
+    let mut samples = Vec::with_capacity(events);
+    for _ in 0..events {
+        let begun = Instant::now();
+        std::hint::black_box(call_keyboard_callback(VK_F9, WM_KEYDOWN));
+        samples.push(begun.elapsed());
+        call_keyboard_callback(VK_F9, WM_KEYUP);
+    }
+    samples
+}
+
+/// R19w: R19 with the title config, and the probe that says whether the
+/// title path was exercised at all. The title is read through the main
+/// thread's foreground cache, the same source the engine reads, so that
+/// "the title was read" and "the engine read a title" cannot diverge. A
+/// row whose foreground window has no title would measure the cheap path,
+/// so it is reported as NOT MEASURED and stays out of the gate.
+fn r19w_row(main: &MainThread, events: usize) -> Row {
+    let title_read = main.foreground_title().is_some();
+    let samples = r19_unbound_key(budget_title_bindings(), events);
+    Row {
+        id: "R19w",
+        what: if title_read {
+            "keyboard_hook_callback, unbound A down and up, 50 bindings and four title conditions"
+        } else {
+            "NOT MEASURED, the foreground window has no title: keyboard_hook_callback, unbound A down and up, 50 bindings and four title conditions"
+        },
+        samples,
+    }
+}
+
+/// R19e: `Engine::on_key` over the bench's typing script with the
+/// fifty-binding config, batch-timed: the mean of 1000 events per
+/// sample, a fresh engine per sample, because R1-R3 sit at the 0.1 us
+/// `Instant` floor and a per-event measure cannot tell a change from
+/// noise.
+fn r19e_engine(samples: usize, events: usize) -> Vec<Duration> {
+    let bindings = budget_bindings();
+    let script = typing("The Quick brown Fox jumps over the Lazy dog and Types On ");
+    let divisor = u32::try_from(events).unwrap_or(u32::MAX);
+    let mut measured = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let env = BenchEnv::new();
+        let mut engine = Engine::new();
+        let begun = Instant::now();
+        for (step, event) in script.iter().cycle().take(events) {
+            env.advance(*step);
+            let decision = engine.on_key(*event, &bindings, &env);
+            env.seen(*event, decision.suppress);
+            let _ = std::hint::black_box(decision);
+        }
+        measured.push(begun.elapsed() / divisor);
+    }
+    measured
 }
 
 /// A requester for the watchdog rows that keeps every request unanswered;
@@ -1628,6 +1752,27 @@ fn latency_bench() {
             id: "R18",
             what: "the main thread's read of the modifiers between key events (MainState::resync_if_due)",
             samples: r18_main_thread_read(2_000),
+        },
+        Row {
+            id: "R19",
+            what: "keyboard_hook_callback, unbound A down and up, 50 bindings",
+            samples: r19_unbound_key(budget_bindings(), 2_000),
+        },
+        Row {
+            id: "R19b",
+            what: "keyboard_hook_callback, F5 key-down whose binding wins, 50 bindings",
+            samples: r19b_conditional_key_down(2_000),
+        },
+        Row {
+            id: "R19c",
+            what: "keyboard_hook_callback, F9 key-down of a pending chord, 50 bindings",
+            samples: r19c_chord_key_down(2_000),
+        },
+        r19w_row(&main, 2_000),
+        Row {
+            id: "R19e",
+            what: "Engine::on_key, typing script, 50 bindings (mean of 1000 events per sample)",
+            samples: r19e_engine(2_000, 1_000),
         },
     ]);
     // SAFETY: GetForegroundWindow takes no arguments and reads no memory of
