@@ -730,9 +730,7 @@ fn run_loop(
             Arming::Idle | Arming::Waiting => {}
         }
 
-        // `timer` keeps the Delay timer's handle open across the call,
-        // which only reads it.
-        let woke = message_loop::wait(timer.handle(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let woke = wait_for_work(timer);
         if woke == WAIT_OBJECT_0 {
             timer.fired();
             continue;
@@ -761,6 +759,13 @@ fn run_loop(
     }
 }
 
+/// The executor's one wait: its Delay timer, for any input of this
+/// thread's queue. `timer` keeps the handle open across the call, which
+/// only reads it.
+fn wait_for_work(timer: &DelayTimer) -> WAIT_EVENT {
+    message_loop::wait(timer.handle(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -772,6 +777,7 @@ mod tests {
         APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::core::w;
 
     use super::runs::{Ctx, Job, Next, Runs};
     use super::testing::{
@@ -785,6 +791,106 @@ mod tests {
     use crate::platform::clipboard::{CF_UNICODETEXT, FakeClipboard};
     use crate::platform::timers::{LONGEST, due_time};
     use crate::scan::{code_lines, production_lines};
+
+    /// A message-only `STATIC` window of the calling thread, as an
+    /// integer, since an `HWND` is not `Send`.
+    fn message_only_window() -> isize {
+        // SAFETY: the class name is a static wide literal and the window
+        // name is null; HWND_MESSAGE makes a message-only window, which no
+        // other process enumerates or sends input to. No creation data is
+        // passed.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a message-only STATIC window is created");
+        hwnd.0 as isize
+    }
+
+    fn hwnd(raw: isize) -> HWND {
+        HWND(raw as *mut std::ffi::c_void)
+    }
+
+    #[test]
+    fn a_close_posted_behind_a_wake_is_dispatched_without_more_input() {
+        // The twin of the main loop's
+        // `a_message_posted_behind_a_wake_is_dispatched_without_more_input`,
+        // for the executor: `pump` goes back to the drain at a WAKE and
+        // leaves the messages behind it, which are then no longer new input.
+        // Without MWMO_INPUTAVAILABLE the wait would block on them until
+        // more input came; here nothing else comes until the WM_QUIT.
+        let (ready_tx, ready) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let looper = thread::spawn(move || {
+            let timer = DelayTimer::new(WaitableTimer::new().expect("a timer"));
+            let window = message_only_window();
+            // SAFETY: GetCurrentThreadId takes no arguments and reads no
+            // memory of ours.
+            let thread_id = unsafe { GetCurrentThreadId() };
+            // SAFETY: PostThreadMessageW and PostMessageW take their
+            // arguments by value and read no memory of ours; both post to
+            // this thread's own queue, a WAKE first and the window's
+            // WM_CLOSE behind it, and neither message carries a pointer.
+            unsafe {
+                PostThreadMessageW(thread_id, WAKE, WPARAM(0), LPARAM(0))
+                    .expect("this thread has a message queue");
+                PostMessageW(Some(hwnd(window)), WM_CLOSE, WPARAM(0), LPARAM(0))
+                    .expect("the window takes a posted message");
+            }
+            let _ = ready_tx.send((window, thread_id));
+            let mut msg = MSG::default();
+            loop {
+                let _ = wait_for_work(&timer);
+                if message_loop::pump(&mut msg, WAKE) == Pumped::Quit {
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        let (window, thread_id) = ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the loop thread is ready");
+
+        let begun = Instant::now();
+        let closed = loop {
+            // SAFETY: IsWindow only reads the handle's value; a window that
+            // was destroyed reads as no window.
+            if !unsafe { IsWindow(Some(hwnd(window))) }.as_bool() {
+                break true;
+            }
+            if begun.elapsed() > Duration::from_secs(1) {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+
+        // SAFETY: PostThreadMessageW takes its arguments by value and reads
+        // no memory of ours; it posts to the loop thread's own queue.
+        unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }
+            .expect("the loop thread has a message queue");
+        // A loop whose wait ignores queued messages needs new input to wake,
+        // so the end is waited for with a bound: a wrong flag fails the
+        // assertion below instead of hanging the suite.
+        let ended = done.recv_timeout(Duration::from_secs(5)).is_ok();
+        assert!(
+            closed,
+            "the WM_CLOSE posted behind a WAKE was not dispatched within 1 s"
+        );
+        assert!(ended, "the loop thread did not end on WM_QUIT within 5 s");
+        looper.join().expect("the loop thread does not panic");
+    }
 
     fn sequence(steps: Vec<SequenceStep>) -> BindAction {
         BindAction::Sequence(Arc::new(steps))
