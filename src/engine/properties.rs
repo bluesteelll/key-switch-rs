@@ -96,8 +96,11 @@ impl SplitMix64 {
 }
 
 const SEEDS: u64 = 64;
-/// The seeds of the two press-symmetry properties (Strict and FocusWhole).
-const SYMMETRY_SEEDS: u64 = 64; // C6: today's value; C7 raises it
+/// The seeds of the two press-symmetry properties (Strict and FocusWhole):
+/// 2 properties x 9 configs x 556 seeds = 10,008 scripts, the 10,000 that
+/// roadmap item 3.4 asks for. Seeds 0..63 keep the scripts they had at 64
+/// seeds, because the generator is seeded per (config index, seed).
+const SYMMETRY_SEEDS: u64 = 556;
 const STEPS: usize = 250;
 
 const KEYS: [&str; 13] = [
