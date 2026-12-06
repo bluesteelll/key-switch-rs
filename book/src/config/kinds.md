@@ -1,6 +1,6 @@
 # Binding kinds and key suppression
 
-A binding has exactly one kind: `keys` (a combination held together), `sequence` (steps pressed in order) or `chord` (keys pressed almost at once). This page says when each kind fires and which key events it hides from applications. Facts describe commit `00b68d9`, the head of the lane `fix/sequence-chord-matching` (roadmap item 3.2) and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5; the run-time behaviour is derived from the code of the decision core ([src/engine](https://github.com/bluesteelll/key-switch-rs/tree/00b68d9/src/engine)) and its scenario tests, not observed on a live daemon.
+A binding has exactly one kind: `keys` (a combination held together), `sequence` (steps pressed in order) or `chord` (keys pressed almost at once). This page says when each kind fires and which key events it hides from applications. Facts describe commit `f6eeaa8`, the merge of roadmap item 3.2 and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5; the run-time behaviour is derived from the code of the decision core ([src/engine](https://github.com/bluesteelll/key-switch-rs/tree/00b68d9/src/engine)) and its scenario tests, not observed on a live daemon.
 
 <a id="s7"></a>
 ## 7. The `keys` kind: combination

@@ -1,6 +1,6 @@
 # Auto-blockers and matching order
 
-`block_original_combo: true` silences the Windows hotkey that does the same job as a binding's action, such as Alt+Shift for `SwitchLanguage`. The second half of this page gives the order in which the daemon checks bindings and what it means when several match. Facts describe commit `00b68d9`, the head of the lane `fix/sequence-chord-matching` (roadmap item 3.2) and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5; the run-time behaviour is derived from the code of the decision core and its scenario tests, not observed on a live daemon.
+`block_original_combo: true` silences the Windows hotkey that does the same job as a binding's action, such as Alt+Shift for `SwitchLanguage`. The second half of this page gives the order in which the daemon checks bindings and what it means when several match. Facts describe commit `f6eeaa8`, the merge of roadmap item 3.2 and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5; the run-time behaviour is derived from the code of the decision core and its scenario tests, not observed on a live daemon.
 
 <a id="s15"></a>
 ## 15. `block_original_combo`: auto-blockers

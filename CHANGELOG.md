@@ -39,7 +39,7 @@ minor version; such entries sit under **Changed** and start with
 - This changelog.
 - Per-binding `allow_extra_modifiers: true` for `keys` bindings: the binding
   also fires while modifiers it does not name are held. It is a load error
-  on `sequence` and `chord` bindings.
+  on `chord` bindings.
 - `tests/ipc_roundtrip.rs`: the `swch` client against test pipes with
   unique names: a server that never answers, a missing pipe, a pipe that
   refuses the client, a busy pipe and a server that answers, and the

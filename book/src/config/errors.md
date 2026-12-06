@@ -1,6 +1,6 @@
 # Error messages
 
-A config that does not load produces one of four kinds of error: the file is missing, it cannot be read, it is not valid RON for the schema, or a binding in it is invalid. At startup each is fatal; on hot reload the previous bindings stay live. Facts describe commit `00b68d9`, the head of the lane `fix/sequence-chord-matching` (roadmap item 3.2) and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5, and every message on this page was produced by the validator, which runs the real loader ([How the audit was done](../methodology.md#validation-harness)), unless the row says otherwise.
+A config that does not load produces one of four kinds of error: the file is missing, it cannot be read, it is not valid RON for the schema, or a binding in it is invalid. At startup each is fatal; on hot reload the previous bindings stay live. Facts describe commit `f6eeaa8`, the merge of roadmap item 3.2 and the last change of the program's behaviour on `master` after the merge of roadmap item 2.5, and every message on this page was produced by the validator, which runs the real loader ([How the audit was done](../methodology.md#validation-harness)), unless the row says otherwise.
 
 <a id="s18"></a>
 ## 18. Error messages
