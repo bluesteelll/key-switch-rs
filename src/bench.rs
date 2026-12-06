@@ -1502,3 +1502,164 @@ fn latency_bench() {
     file.write_all(table.as_bytes())
         .expect("write the table to KS_BENCH_OUT");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::binding::BindingKind;
+    use crate::data::key_spec::KeySpec;
+
+    /// The documented shape of the fifty-binding config, stated once: the
+    /// parts the composition test counts. The parts overlap (the
+    /// auto-blockers, the conditional and the deferred bindings are combos
+    /// too), so the total is the kinds alone.
+    struct BudgetShape {
+        combos: usize,
+        chords: usize,
+        sequences: usize,
+        auto_blockers: usize,
+        conditional: usize,
+        deferred: usize,
+    }
+
+    /// 42 combos, 4 chords and 4 sequences: 50 bindings, of which 4 are
+    /// auto-blockers, 8 carry a `when:` and 8 are deferred.
+    const BUDGET_SHAPE: BudgetShape = BudgetShape {
+        combos: 42,
+        chords: 4,
+        sequences: 4,
+        auto_blockers: 4,
+        conditional: 8,
+        deferred: 8,
+    };
+
+    impl BudgetShape {
+        /// The bindings the shape describes: the kinds add up to the total.
+        fn total(&self) -> usize {
+            self.combos + self.chords + self.sequences
+        }
+    }
+
+    /// The bindings of `kind`.
+    fn of_kind(bindings: &[Binding], kind: fn(&BindingKind) -> bool) -> usize {
+        bindings.iter().filter(|b| kind(&b.kind)).count()
+    }
+
+    fn is_combo(kind: &BindingKind) -> bool {
+        matches!(kind, BindingKind::Combo(_))
+    }
+
+    fn is_chord(kind: &BindingKind) -> bool {
+        matches!(kind, BindingKind::Chord { .. })
+    }
+
+    fn is_sequence(kind: &BindingKind) -> bool {
+        matches!(kind, BindingKind::Sequence { .. })
+    }
+
+    /// The key groups a binding triggers on: the keys of a combo, the keys
+    /// of a chord, the keys of each step of a sequence.
+    fn trigger_key_groups(binding: &Binding) -> Vec<&[KeySpec]> {
+        match &binding.kind {
+            BindingKind::Combo(combo) => vec![&combo.keys],
+            BindingKind::Chord { keys, .. } => vec![keys],
+            BindingKind::Sequence { steps, .. } => {
+                steps.iter().map(|step| step.keys.as_slice()).collect()
+            }
+        }
+    }
+
+    /// Whether a condition asks about the window's title anywhere.
+    fn mentions_title(condition: &Condition) -> bool {
+        match condition {
+            Condition::Always | Condition::AppEquals(_) => false,
+            Condition::TitleContains(_) | Condition::TitleEquals(_) => true,
+            Condition::Not(inner) => mentions_title(inner),
+            Condition::And(parts) | Condition::Or(parts) => parts.iter().any(mentions_title),
+        }
+    }
+
+    #[test]
+    fn the_budget_config_has_fifty_bindings_of_the_documented_kinds() {
+        let bindings = budget_bindings();
+
+        assert_eq!(
+            bindings.len(),
+            BUDGET_SHAPE.total(),
+            "the kinds add up to the total"
+        );
+        assert_eq!(of_kind(&bindings, is_combo), BUDGET_SHAPE.combos, "combos");
+        assert_eq!(of_kind(&bindings, is_chord), BUDGET_SHAPE.chords, "chords");
+        assert_eq!(
+            of_kind(&bindings, is_sequence),
+            BUDGET_SHAPE.sequences,
+            "sequences"
+        );
+        assert_eq!(
+            bindings.iter().filter(|b| b.is_auto_blocker()).count(),
+            BUDGET_SHAPE.auto_blockers,
+            "auto-blockers"
+        );
+        assert_eq!(
+            bindings.iter().filter(|b| !b.condition.is_always()).count(),
+            BUDGET_SHAPE.conditional,
+            "conditional bindings"
+        );
+        assert_eq!(
+            bindings
+                .iter()
+                .filter(|b| !b.trigger.is_immediate())
+                .count(),
+            BUDGET_SHAPE.deferred,
+            "deferred bindings"
+        );
+
+        // R19 presses the bare A, which nothing binds.
+        let bare_a = [KeySpec::Key(VK_A)];
+        for binding in &bindings {
+            for group in trigger_key_groups(binding) {
+                assert!(group != bare_a.as_slice(), "the bare A is bound: {binding}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_title_budget_config_differs_only_in_four_title_conditions() {
+        let base = budget_bindings();
+        let title = budget_title_bindings();
+
+        assert_eq!(base.len(), BUDGET_SHAPE.total());
+        assert_eq!(title.len(), BUDGET_SHAPE.total());
+        assert_eq!(of_kind(&title, is_combo), BUDGET_SHAPE.combos, "combos");
+        assert_eq!(of_kind(&title, is_chord), BUDGET_SHAPE.chords, "chords");
+        assert_eq!(
+            of_kind(&title, is_sequence),
+            BUDGET_SHAPE.sequences,
+            "sequences"
+        );
+
+        let differing: Vec<_> = base
+            .iter()
+            .zip(&title)
+            .filter(|(base, title)| base.condition != title.condition)
+            .collect();
+        assert_eq!(differing.len(), 4, "four bindings differ");
+        for (base, title) in differing {
+            assert!(
+                base.condition.is_always(),
+                "the base binding has no condition: {base}"
+            );
+            assert!(
+                mentions_title(&title.condition),
+                "the added condition asks about the title: {title}"
+            );
+            assert!(
+                matches!(
+                    title.kind,
+                    BindingKind::Chord { .. } | BindingKind::Sequence { .. }
+                ),
+                "a chord or a sequence gained the condition: {title}"
+            );
+        }
+    }
+}
