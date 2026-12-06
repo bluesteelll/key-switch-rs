@@ -1872,5 +1872,38 @@ mod tests {
             over_before,
             "a callback that ran an action is not counted in callback_over_budget"
         );
+
+        // A callback inside the budget is not counted at all: the counter
+        // is for the callbacks that passed it, and the hook path pays
+        // one atomic RMW only for those. A callback the OS preempted is
+        // over the budget for real, so the check is made only for a
+        // callback that stayed inside it; on a loaded machine the first
+        // attempt can be preempted, and the next one decides.
+        get_hook().update_bindings(Vec::new());
+        let mut inside = false;
+        for _ in 0..3 {
+            let over_before = counters::COUNTERS.get(Counter::CallbackOverBudget);
+            let with_before = counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction);
+            let begun = Instant::now();
+            call_keyboard_callback(a, WM_KEYDOWN);
+            let ran = begun.elapsed();
+            call_keyboard_callback(a, WM_KEYUP);
+            if ran >= counters::CALLBACK_BUDGET {
+                continue;
+            }
+            assert_eq!(
+                counters::COUNTERS.get(Counter::CallbackOverBudget),
+                over_before,
+                "a callback inside the budget is not counted in callback_over_budget"
+            );
+            assert_eq!(
+                counters::COUNTERS.get(Counter::CallbackOverBudgetWithAction),
+                with_before,
+                "a callback inside the budget is not counted in callback_over_budget_with_action"
+            );
+            inside = true;
+            break;
+        }
+        assert!(inside, "no callback inside the budget in three tries");
     }
 }
