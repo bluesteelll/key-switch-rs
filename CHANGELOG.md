@@ -13,6 +13,9 @@ minor version; such entries sit under **Changed** and start with
 
 ### Added
 
+- Bench rows R21v (one `MapVirtualKeyW` call, a probe) and R22 (`carry_out`
+  of a masked `PressKey(Left)` decision) of roadmap item 3.1.
+
 - CI on `windows-latest` for every push and pull request
   (`.github/workflows/ci.yml`):
   - `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`,

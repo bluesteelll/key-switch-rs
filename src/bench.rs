@@ -161,6 +161,18 @@
 //!   drained outside the timing: what a `SwitchLanguage` or a
 //!   `PostMessage` action costs on the hook path. Evidence.
 //!
+//! - R21v: one `MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC_EX)`, the mean of
+//!   1000 calls per sample: the read-only call that the scan-code table of
+//!   roadmap item 3.1 replaces on the key path. It reads the calling
+//!   thread's keyboard layout and injects nothing. A probe, never a gate.
+//! - R22: `carry_out` of `Decision { mask: true, fire: [PressKey(VK_LEFT)],
+//!   .. }`, the gate of the input module's action path (roadmap item 3.1).
+//!   The decisions are built before the samples and what `carry_out` leaves
+//!   recorded on this thread is drained after every sample, outside the
+//!   timing; on a tree without the module a sample therefore contains the
+//!   thread-local `Vec` push of the recorded fast action, where the module's
+//!   recorder writes a fixed array.
+//!
 //! Every event the callback rows hand the callback carries the tick count
 //! as its time stamp, as Windows' events do, and an injected one the
 //! `LLKHF_INJECTED` flag as well.
@@ -203,11 +215,11 @@ use crate::data::paste::PasteSpec;
 use crate::data::sequence::SequenceStep;
 use crate::data::trigger::Trigger;
 use crate::data::vk_name::parse_vk;
-use crate::engine::{Engine, Env, KeyDirection, KeyEvent, sort_by_specificity};
+use crate::engine::{Decision, Engine, Env, KeyDirection, KeyEvent, sort_by_specificity};
 use crate::hook::control_window::{CONTROL_CLASS, ControlWindow};
 use crate::hook::health::{ReinstallOutcome, ReinstallRequest};
 use crate::hook::keyboard_hook::KeyboardHook;
-use crate::hook::keyboard_hook_callback::{get_hook, keyboard_hook_callback};
+use crate::hook::keyboard_hook_callback::{carry_out, get_hook, keyboard_hook_callback};
 use crate::hook::main_thread::{MainThread, MainThreadError, note_hidden_input, with_main};
 use crate::hook::watchdog::{HookWatchdog, RequestReinstall, SYNTHETIC_RAW};
 use crate::logging::counters::Counter;
@@ -800,6 +812,41 @@ fn r17a_async_key_state(count: usize) -> Vec<Duration> {
         // memory of ours and may be called from any thread.
         std::hint::black_box(unsafe { GetAsyncKeyState(i32::from(VK_F13.0)) });
     })
+}
+
+/// R21v: one `MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC_EX)`, which only reads
+/// the calling thread's keyboard layout: the call that the scan-code table
+/// of roadmap item 3.1 replaces on the key path.
+fn r21v_map_virtual_key(count: usize) -> Vec<Duration> {
+    per_call(count, 1000, || {
+        // SAFETY: MapVirtualKeyW takes two scalars, reads no memory of ours
+        // and only reads the calling thread's keyboard layout.
+        std::hint::black_box(unsafe { MapVirtualKeyW(u32::from(VK_LEFT.0), MAPVK_VK_TO_VSC_EX) });
+    })
+}
+
+/// R22: `carry_out` of a masked `PressKey(Left)` decision, the row that
+/// gates the input module's action path (roadmap item 3.1). The decisions
+/// are built before the samples and moved out of the `Vec` one by one, and
+/// what `carry_out` leaves recorded on this thread is drained after every
+/// sample, outside the timing, as R19b does.
+fn r22_carry_out(count: usize) -> Vec<Duration> {
+    let hook = KeyboardHook::new();
+    let decisions: Vec<Decision> = (0..count)
+        .map(|_| Decision {
+            mask: true,
+            fire: vec![BindAction::PressKey(VK_LEFT)],
+            ..Decision::default()
+        })
+        .collect();
+    let mut samples = Vec::with_capacity(count);
+    for decision in decisions {
+        let begun = Instant::now();
+        std::hint::black_box(carry_out(&hook, decision));
+        samples.push(begun.elapsed());
+        let _ = fast_actions_run();
+    }
+    samples
 }
 
 /// R17c: one read of the class atom of `foreground`, as a language request
@@ -2049,6 +2096,18 @@ fn latency_bench() {
             id: "R28",
             what: "keyboard_hook_callback, F13 key-down bound to Paste, queued for a recording executor that drops it behind a waiting Paste (fake clipboard and desk)",
             samples: r28_paste_key_down(2_000),
+            key_down: None,
+        },
+        Row {
+            id: "R21v",
+            what: "MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC_EX), per call (mean of 1000 per sample)",
+            samples: r21v_map_virtual_key(2_000),
+            key_down: None,
+        },
+        Row {
+            id: "R22",
+            what: "carry_out of Decision { mask: true, fire: [PressKey(VK_LEFT)] }, drained outside the timing",
+            samples: r22_carry_out(2_000),
             key_down: None,
         },
     ]);

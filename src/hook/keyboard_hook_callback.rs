@@ -309,7 +309,7 @@ fn track_injected(hook: &KeyboardHook, wparam: WPARAM, vk_code: u32) {
 /// Whether an action ran on this thread: the menu mask key or a fast
 /// action. A slow action is queued for the executor and runs there, so it
 /// does not count (roadmap item 3.5).
-pub(super) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
+pub(crate) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
     // Destructured without `..`: a new field of `Decision` does not compile
     // until it is carried out here. `suppress` is the callback's to act on;
     // `timers` were started under the borrow that decided the event or the
