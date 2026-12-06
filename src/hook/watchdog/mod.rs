@@ -1257,6 +1257,7 @@ mod tests {
     use crate::hook::health::{HealthState, ReinstallOutcome, ReinstallRequest};
     use crate::hook::main_thread::MainThreadError;
     use crate::logging::counters::{Counter, Counters};
+    use crate::scan::{code_lines, fn_lines, production_lines};
 
     // No test here registers for raw input or installs a hook: the thread
     // tests start the watchdog with synthetic raw events, which skip the
@@ -2811,35 +2812,6 @@ mod tests {
         assert_eq!(requests, []);
     }
 
-    /// The non-test lines of `text`: those before its `#[cfg(test)]` and
-    /// `mod tests {` pair, or every line if it has none.
-    fn non_test_lines(text: &str) -> Vec<&str> {
-        let lines: Vec<&str> = text.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
-            .unwrap_or(lines.len());
-        lines[..end].to_vec()
-    }
-
-    /// The non-test lines of the first function whose line contains
-    /// `signature`, until its braces balance. Panics if there is none, so a
-    /// renamed function fails the scan instead of passing it.
-    fn fn_lines<'a>(lines: &[&'a str], signature: &str) -> Vec<&'a str> {
-        let start = lines
-            .iter()
-            .position(|line| line.contains(signature))
-            .unwrap_or_else(|| panic!("no function `{signature}`"));
-        let mut depth = 0_i64;
-        for (index, line) in lines.iter().enumerate().skip(start) {
-            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
-            if depth == 0 && line.contains('}') {
-                return lines[start..=index].to_vec();
-            }
-        }
-        panic!("the function `{signature}` does not end");
-    }
-
     fn source(file: &str) -> String {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(root.join(file)).expect("read a source file")
@@ -2866,7 +2838,9 @@ mod tests {
             "src/hook/installer.rs",
         ] {
             let text = source(file);
-            let lines = non_test_lines(&text);
+            let code = code_lines(&text);
+            let all: Vec<&str> = code.iter().map(String::as_str).collect();
+            let lines = production_lines(&all);
             assert!(lines.len() > 10, "{file} was read");
             scanned.push((
                 file.to_owned(),
@@ -2883,12 +2857,13 @@ mod tests {
             ("src/hook/main_thread.rs", "fn dispatch_sent_messages("),
         ] {
             let text = source(file);
-            let lines = non_test_lines(&text);
+            let code = code_lines(&text);
+            let range = fn_lines(&text, signature);
             scanned.push((
                 format!("{file} {signature}"),
-                fn_lines(&lines, signature)
+                code[range.start() - 1..=*range.end()]
                     .iter()
-                    .map(|line| (*line).to_owned())
+                    .map(String::clone)
                     .collect(),
             ));
         }
@@ -2911,17 +2886,22 @@ mod tests {
         // log line names them.
         let fields = [concat!("V", "Key"), concat!("Make", "Code")];
         let text = source("src/hook/watchdog/mod.rs");
-        let lines = non_test_lines(&text);
-        let mut allowed = fn_lines(&lines, "fn raw_key_event(");
-        allowed.extend(fn_lines(&lines, "fn count_raw_keys("));
-        allowed.extend(fn_lines(&lines, "fn qualifies("));
+        let code = code_lines(&text);
+        let all: Vec<&str> = code.iter().map(String::as_str).collect();
+        let lines = production_lines(&all);
+        let allowed = [
+            fn_lines(&text, "fn raw_key_event("),
+            fn_lines(&text, "fn count_raw_keys("),
+            fn_lines(&text, "fn qualifies("),
+        ];
         let mut found = 0;
         let mut sites = Vec::new();
-        for line in &lines {
+        for (index, line) in lines.iter().enumerate() {
             if fields.iter().any(|field| line.contains(field)) {
                 found += 1;
+                let number = index + 1;
                 let logs = line.contains(concat!("log", "::"));
-                if logs || !allowed.contains(line) {
+                if logs || !allowed.iter().any(|range| range.contains(&number)) {
                     sites.push(line.trim().to_owned());
                 }
             }
@@ -2941,8 +2921,9 @@ mod tests {
         // buffer itself would keep the key codes and still pass the tests of
         // `take`. The only buffered read must hand its return value to `take`.
         let text = source("src/hook/watchdog/mod.rs");
-        let lines = non_test_lines(&text);
-        let reads = fn_lines(&lines, "impl RawReads for KeyboardReads<'_> {");
+        let code = code_lines(&text);
+        let range = fn_lines(&text, "impl RawReads for KeyboardReads<'_> {");
+        let reads = &code[range.start() - 1..=*range.end()];
         let takes = reads.iter().filter(|line| line.contains(".take(")).count();
         let walks = reads
             .iter()

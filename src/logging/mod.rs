@@ -189,7 +189,7 @@ pub fn log_dir(local_app_data: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::logging::testing::{capture, is_timestamped};
-    use crate::scan::code_lines;
+    use crate::scan::{code_lines, fn_lines, tests_start};
 
     #[test]
     fn log_macros_reach_the_logger_with_a_timestamp() {
@@ -280,39 +280,6 @@ mod tests {
                 files.push(path);
             }
         }
-    }
-
-    /// The index of the line that opens the tests module of a source file
-    /// (`#[cfg(test)]` followed by `mod tests {`), or the line count.
-    fn tests_start(lines: &[&str]) -> usize {
-        lines
-            .windows(2)
-            .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
-            .unwrap_or(lines.len())
-    }
-
-    /// The numbers (from 1) of the lines of the first function whose line
-    /// contains `signature` before the tests module of `text`, from that
-    /// line until its braces balance. Panics if there is none, so that a
-    /// renamed function fails a scan loudly instead of passing it.
-    fn fn_lines(text: &str, signature: &str) -> std::ops::RangeInclusive<usize> {
-        let code = code_lines(text);
-        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
-        let mut first = None;
-        let mut depth = 0_i64;
-        for (index, line) in lines[..tests_start(&lines)].iter().enumerate() {
-            if first.is_none() && line.contains(signature) {
-                first = Some(index + 1);
-            }
-            let Some(start) = first else {
-                continue;
-            };
-            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
-            if depth == 0 && line.contains('}') {
-                return start..=index + 1;
-            }
-        }
-        panic!("no complete function `{signature}` before the tests module");
     }
 
     /// Whether `line` names the `log` crate's path, as a macro call or an

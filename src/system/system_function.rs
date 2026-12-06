@@ -212,6 +212,7 @@ fn system32_path(exe_name: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::core::windows_actions::{BindAction, FastAction};
+    use crate::scan::{code_lines, fn_lines, production_lines};
 
     #[test]
     fn test_hardcoded_combinations() {
@@ -358,36 +359,30 @@ mod tests {
         assert_eq!(target, Some(window(2)));
     }
 
-    /// The non-test lines of `file`, before its `#[cfg(test)] mod tests {`.
-    fn non_test_lines(file: &str) -> Vec<String> {
+    /// The code of `file` outside its tests module, one entry per source
+    /// line: `code_lines` leaves out the comments and the text of the
+    /// string and character literals.
+    fn production_code(file: &str) -> Vec<String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(root.join(file)).expect("read a source file");
-        let lines: Vec<&str> = text.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
-            .unwrap_or(lines.len());
-        lines[..end].iter().map(|line| (*line).to_owned()).collect()
+        let code = code_lines(&text);
+        let all: Vec<&str> = code.iter().map(String::as_str).collect();
+        production_lines(&all)
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect()
     }
 
-    /// The text of the first function of `file` whose line contains
+    /// The code of the first function of `file` whose line contains
     /// `signature`, from that line until its braces balance, outside the
     /// tests module. Panics if there is none, so that a renamed function
     /// fails the scan instead of passing it.
     fn function_text(file: &str, signature: &str) -> String {
-        let lines = non_test_lines(file);
-        let start = lines
-            .iter()
-            .position(|line| line.contains(signature))
-            .unwrap_or_else(|| panic!("no `{signature}` in {file}"));
-        let mut depth = 0_i64;
-        for (index, line) in lines[start..].iter().enumerate() {
-            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
-            if depth == 0 && line.contains('}') {
-                return lines[start..=start + index].join("\n");
-            }
-        }
-        panic!("`{signature}` in {file} does not end before the tests module");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(root.join(file)).expect("read a source file");
+        let code = code_lines(&text);
+        let range = fn_lines(&text, signature);
+        code[range.start() - 1..=*range.end()].join("\n")
     }
 
     /// The wiring of the fix (owner report 2026-10-30), which the selection
@@ -433,7 +428,7 @@ mod tests {
             body.contains("system_function::post_to_foreground(msg, wparam, lparam)"),
             "the PostMessage arm of FastAction::run does not post through post_to_foreground:\n{body}"
         );
-        let posts: Vec<String> = non_test_lines(actions)
+        let posts: Vec<String> = production_code(actions)
             .into_iter()
             .filter(|line| line.contains(post))
             .collect();

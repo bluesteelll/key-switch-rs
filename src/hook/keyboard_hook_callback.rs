@@ -600,6 +600,7 @@ mod tests {
         MAIN_WAKE, MainThread, REFUSED, hidden_input_notes, take_pending_signals, with_main,
     };
     use crate::platform::foreground::{ForegroundCache, WindowQuery};
+    use crate::scan::{code_lines, production_lines};
 
     // No test installs a hook. Every test that reaches the engine makes its
     // thread a main thread (`MainThread::new`), which owns the engine and
@@ -1651,17 +1652,6 @@ mod tests {
         );
     }
 
-    /// The non-test lines of `text`: those before its `#[cfg(test)]` and
-    /// `mod tests {` pair, or every line if it has none.
-    fn non_test_lines(text: &str) -> Vec<&str> {
-        let lines: Vec<&str> = text.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
-            .unwrap_or(lines.len());
-        lines[..end].to_vec()
-    }
-
     /// Roadmap item 2.2, KS-33: no thread is started on the gesture path, so
     /// the thread count does not grow with the presses. The non-test lines
     /// of every file under `src/hook` but the IPC server and the config
@@ -1713,7 +1703,9 @@ mod tests {
                 .expect("a file under the manifest folder")
                 .to_string_lossy()
                 .replace('\\', "/");
-            for (index, line) in non_test_lines(&text).iter().enumerate() {
+            let code = code_lines(&text);
+            let all: Vec<&str> = code.iter().map(String::as_str).collect();
+            for (index, line) in production_lines(&all).iter().enumerate() {
                 if tokens.iter().any(|token| line.contains(token)) {
                     sites.push(format!("{relative}:{}: {}", index + 1, line.trim()));
                 }
@@ -1752,10 +1744,12 @@ mod tests {
         let mut report = Vec::new();
         for file in ["src/hook/keyboard_hook_callback.rs", "src/core/app.rs"] {
             let text = read(file);
-            let lines = non_test_lines(&text);
+            let code = code_lines(&text);
+            let all: Vec<&str> = code.iter().map(String::as_str).collect();
+            let lines = production_lines(&all);
             let mut calls = 0;
             for (index, line) in lines.iter().enumerate() {
-                if line.trim_start().starts_with("//") || !line.contains("debug_hold::") {
+                if !line.contains("debug_hold::") {
                     continue;
                 }
                 calls += 1;
