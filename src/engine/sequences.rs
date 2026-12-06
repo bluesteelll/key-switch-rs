@@ -577,4 +577,21 @@ mod tests {
         );
         assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
     }
+
+    #[test]
+    fn a_step_does_not_match_with_an_unnamed_modifier_held() {
+        // The exact-modifier rule at step 0: ["F13", "S"] does not start
+        // while Shift is held.
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_S])];
+        let outcome = state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_LSHIFT, VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        assert_eq!(outcome, SequenceOutcome::NotMatching);
+    }
 }

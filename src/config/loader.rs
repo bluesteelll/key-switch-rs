@@ -2358,23 +2358,27 @@ mod tests {
     }
 
     #[test]
-    fn allow_extra_modifiers_is_only_for_keys_bindings() {
-        for kind in [
-            r#"sequence: (steps: ["F13", "F14"])"#,
-            r#"chord: (keys: ["F13", "F14"])"#,
-        ] {
+    fn allow_extra_modifiers_is_only_for_keys_and_sequence_bindings() {
+        for kind in [r#"keys: "F13""#, r#"sequence: (steps: ["F13", "F14"])"#] {
             let ron = format!(
                 r#"( bindings: [ ( {kind}, action: DoNothing, allow_extra_modifiers: true ) ] )"#
             );
-            let err = from_ron_str(&ron)
-                .expect_err("allow_extra_modifiers on a sequence/chord must be rejected");
-            match err {
-                ConfigError::Bindings(errs) => assert!(
-                    errs[0].contains("allow_extra_modifiers"),
-                    "error for {kind} should name the field: {errs:?}"
-                ),
-                other => panic!("expected Bindings error for {kind}, got {other:?}"),
-            }
+            let bindings = from_ron_str(&ron)
+                .unwrap_or_else(|e| panic!("allow_extra_modifiers must load on {kind}: {e}"));
+            assert!(
+                bindings[0].allow_extra_modifiers,
+                "the flag reaches the binding for {kind}"
+            );
+        }
+
+        let ron = r#"( bindings: [ ( chord: (keys: ["F13", "F14"]), action: DoNothing, allow_extra_modifiers: true ) ] )"#;
+        let err = from_ron_str(ron).expect_err("a chord must reject the flag");
+        match err {
+            ConfigError::Bindings(errs) => assert!(
+                errs[0].contains("allow_extra_modifiers"),
+                "the error for a chord should name the field: {errs:?}"
+            ),
+            other => panic!("expected Bindings error, got {other:?}"),
         }
     }
 

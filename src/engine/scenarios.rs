@@ -1665,6 +1665,89 @@ fn a_sided_wait_does_not_survive_the_other_side_of_the_family() {
     .expect_total_fired(&[]);
 }
 
+#[test]
+fn an_unnamed_modifier_held_before_step_0_stops_the_sequence() {
+    // The exact-modifier rule at step 0: F13 does not start
+    // ["F13", "Ctrl+S"] while Ctrl is held.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("F13")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("F13")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn allow_extra_modifiers_lets_a_later_step_match() {
+    // With the flag an unnamed modifier neither blocks the match nor
+    // resets the pending entry.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage, allow_extra_modifiers: true) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LShift")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn an_unnamed_modifier_breaks_a_later_step() {
+    // Coverage, not a red: an unnamed modifier still resets the pending
+    // entry. It is green on master, on the C5 tree and after C7.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
 // ---- Trigger key (KS-04) ----
 
 #[test]
