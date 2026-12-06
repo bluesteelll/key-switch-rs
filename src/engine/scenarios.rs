@@ -6607,3 +6607,42 @@ fn context_is_printed_with_a_failure() {
         .down("CapsLock")
         .expect_passed();
 }
+
+/// The manual checks of roadmap item 3.2. Each one needs a live daemon, a
+/// keyboard and Notepad, so no agent runs it and it is never counted as a
+/// pass; the body only loads the check's config through the real loader, so
+/// that the config a human is told to use is one the loader accepts.
+#[cfg(test)]
+mod manual_checks {
+    use crate::config::from_ron_str;
+
+    /// The config of M1 and M3.
+    const SCROLLLOCK_CTRL_S: &str = r#"( bindings: [ (sequence: (steps: ["ScrollLock", "Ctrl+S"]), action: SwitchLanguage) ] )"#;
+
+    /// The config of M2.
+    const SCROLLLOCK_TWICE: &str = r#"( bindings: [ (sequence: (steps: ["ScrollLock", "ScrollLock"]), action: SwitchLanguage) ] )"#;
+
+    /// Loads `ron` and checks that the loader accepts it as one binding.
+    fn loads(ron: &str) {
+        let bindings = from_ron_str(ron).expect("the loader accepts the config of a manual check");
+        assert_eq!(bindings.len(), 1, "the config holds one binding");
+    }
+
+    #[test]
+    #[ignore = "manual: in Notepad, ScrollLock then Ctrl+S within 500 ms switches the layout, opens no Save dialog, and typing a gives a"]
+    fn m1_scrolllock_then_ctrl_s_switches_the_layout() {
+        loads(SCROLLLOCK_CTRL_S);
+    }
+
+    #[test]
+    #[ignore = "manual: holding ScrollLock and typing x types x and fires nothing"]
+    fn m2_holding_scrolllock_and_typing_x_types_x() {
+        loads(SCROLLLOCK_TWICE);
+    }
+
+    #[test]
+    #[ignore = "manual: ScrollLock then Ctrl+Shift+S opens Notepad's Save As dialog"]
+    fn m3_scrolllock_then_ctrl_shift_s_opens_save_as() {
+        loads(SCROLLLOCK_CTRL_S);
+    }
+}
