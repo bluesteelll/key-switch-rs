@@ -468,4 +468,97 @@ mod tests {
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
+
+    #[test]
+    fn sequence_modifier_press_aborts_pending() {
+        // KS-16: after F13, pressing Ctrl for ["F13", "Ctrl+S"] threw the
+        // pending entry away.
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_CONTROL, VK_S])];
+        let first = state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        let entry = match first {
+            SequenceOutcome::Advanced { entry, .. } => entry,
+            other => panic!("expected a start, got {other:?}"),
+        };
+        // The engine stores the number of the entry it armed.
+        state.set_token(entry, 7);
+
+        let outcome = state.on_key_down(
+            &down(VK_LCONTROL, t0 + ms(100)),
+            &held(&[VK_LCONTROL]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        assert!(
+            !matches!(outcome, SequenceOutcome::Completed { .. }),
+            "the modifier press must not complete the sequence: {outcome:?}"
+        );
+        assert!(
+            state.is_live(7),
+            "the entry waits for the modifier the next step names"
+        );
+
+        let outcome = state.on_key_down(
+            &down(VK_S, t0 + ms(200)),
+            &held(&[VK_LCONTROL, VK_S]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
+    }
+
+    #[test]
+    fn a_key_of_a_modifier_only_step_waits() {
+        // The wait also covers a key of a modifier-only step that does not
+        // complete it: ["F13", "Alt+Shift"].
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_MENU, VK_SHIFT])];
+        let first = state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        let entry = match first {
+            SequenceOutcome::Advanced { entry, .. } => entry,
+            other => panic!("expected a start, got {other:?}"),
+        };
+        state.set_token(entry, 8);
+
+        let outcome = state.on_key_down(
+            &down(VK_LMENU, t0 + ms(100)),
+            &held(&[VK_LMENU]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        assert!(
+            !matches!(outcome, SequenceOutcome::Completed { .. }),
+            "the first key of the step must not complete it: {outcome:?}"
+        );
+        assert!(
+            state.is_live(8),
+            "the entry waits for the other key of the step"
+        );
+
+        let outcome = state.on_key_down(
+            &down(VK_LSHIFT, t0 + ms(200)),
+            &held(&[VK_LMENU, VK_LSHIFT]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+        );
+        assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
+    }
 }

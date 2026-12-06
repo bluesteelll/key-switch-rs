@@ -1577,6 +1577,62 @@ fn two_sequences_with_different_gaps_keep_their_own_deadline() {
     .expect_total_fired(&[BindAction::ToggleCapsLock]);
 }
 
+#[test]
+fn a_modifier_press_on_a_later_step_waits() {
+    // KS-16: after F13, Ctrl for ["F13", "Ctrl+S"] must not throw the
+    // pending entry away.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .check_press_symmetry()
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn ctrl_released_and_pressed_again_between_steps_completes() {
+    // KS-16 again: the modifier of a later step may be released and pressed
+    // again between the steps.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+X", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .down("X")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("X")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
 // ---- Trigger key (KS-04) ----
 
 #[test]
