@@ -68,12 +68,17 @@
 //! modifiers right after it, as the daemon does for almost every such
 //! event.
 
+use std::sync::Arc;
+
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_LEFT;
 
+use super::TimerSlot;
 use super::scenarios::{with_alt_shift_blocker, with_alt_shift_mask_only_blocker};
 use super::testing::Scenario;
 use crate::core::windows_actions::BindAction;
-use crate::data::binding::BlockerMode;
+use crate::data::binding::{Binding, BlockerMode};
+use crate::data::key_spec::KeySpec;
+use crate::data::trigger::Trigger;
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): a tiny generator whose output
 /// is fixed by its seed, which is all a script generator needs.
@@ -96,6 +101,11 @@ impl SplitMix64 {
 }
 
 const SEEDS: u64 = 64;
+/// The seeds of the two press-symmetry properties (Strict and FocusWhole):
+/// 2 properties x 9 configs x 556 seeds = 10,008 scripts, the 10,000 that
+/// roadmap item 3.4 asks for. Seeds 0..63 keep the scripts they had at 64
+/// seeds, because the generator is seeded per (config index, seed).
+const SYMMETRY_SEEDS: u64 = 556;
 const STEPS: usize = 250;
 
 const KEYS: [&str; 13] = [
@@ -266,6 +276,102 @@ impl Mode {
     }
 }
 
+/// The bindings of `config`: the config's own, with the `Alt+Shift`
+/// auto-blocker of its mode in front where it has one.
+fn bindings_of(config: &Config) -> Vec<Binding> {
+    match config.blocker {
+        Some(BlockerMode::Swallow) => with_alt_shift_blocker(config.ron),
+        Some(BlockerMode::MaskOnly) => with_alt_shift_mask_only_blocker(config.ron),
+        None => crate::config::from_ron_str(config.ron)
+            .unwrap_or_else(|e| panic!("scenario: config does not load: {e}")),
+    }
+}
+
+/// The marker action of the deferred binding at index `n` of a list.
+fn marker_action(n: usize) -> BindAction {
+    BindAction::Text(Arc::from(format!("ks-gesture-{n}")))
+}
+
+/// What the marker rewrite did to one deferred binding.
+struct Marker {
+    /// The action the binding fires now.
+    action: BindAction,
+    /// The keys of the binding, which a fire of its marker must name.
+    keys: Vec<KeySpec>,
+    /// The action the binding fired before.
+    original: BindAction,
+}
+
+/// Whether the binding's trigger defers its action to a gesture.
+fn is_deferred(binding: &Binding) -> bool {
+    matches!(
+        binding.trigger,
+        Trigger::Tap(_) | Trigger::Hold(_) | Trigger::DoubleTap(_)
+    )
+}
+
+/// Gives every deferred binding an action of its own, so that a fire names
+/// the binding that made it, and turns its auto-repeat off. Auto-blockers,
+/// `Immediate` bindings, sequences and chords are untouched.
+fn with_markers(bindings: Vec<Binding>) -> (Vec<Binding>, Vec<Marker>) {
+    let mut markers = Vec::new();
+    let bindings = bindings
+        .into_iter()
+        .enumerate()
+        .map(|(n, mut binding)| {
+            if is_deferred(&binding) {
+                let original = std::mem::replace(&mut binding.action, marker_action(n));
+                binding.repeat = false;
+                markers.push(Marker {
+                    action: marker_action(n),
+                    keys: binding
+                        .combination()
+                        .expect("invariant: a deferred trigger is a combo binding")
+                        .keys
+                        .clone(),
+                    original,
+                });
+            }
+            binding
+        })
+        .collect();
+    (bindings, markers)
+}
+
+/// What [`Scenario::check_one_gesture_per_press`] takes: the marker action
+/// of every deferred binding and the keys of that binding.
+fn marker_keys(markers: &[Marker]) -> Vec<(BindAction, Vec<KeySpec>)> {
+    markers
+        .iter()
+        .map(|marker| (marker.action.clone(), marker.keys.clone()))
+        .collect()
+}
+
+/// The action `action` fired before the marker rewrite, if it is a marker.
+fn unmark(action: &BindAction, markers: &[Marker]) -> BindAction {
+    markers
+        .iter()
+        .find(|marker| marker.action == *action)
+        .map_or_else(|| action.clone(), |marker| marker.original.clone())
+}
+
+/// A token's `(slot, seq)`, which is what the neutrality test compares.
+fn slot_seq(token: super::TimerToken) -> (TimerSlot, u64) {
+    (token.slot, token.seq)
+}
+
+/// What a run adds to the plain bindings: the gesture markers, and the
+/// KS-25 check that reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Oracle {
+    /// Plain bindings, no check.
+    None,
+    /// Markers, without the check: the neutrality test compares the steps.
+    Marked,
+    /// Markers and the check.
+    Checked,
+}
+
 /// A random key of [`KEYS`] that the script holds (`held == true`) or has
 /// up, if there is one.
 fn pick(rng: &mut SplitMix64, held: &[bool; KEYS.len()], want_held: bool) -> Option<usize> {
@@ -371,22 +477,32 @@ fn step(
 }
 
 /// Runs one generated script: `STEPS` steps, then every held key released
-/// and every timer run, with the checks of `mode` on throughout, and the
-/// auto-repeat check too with `repeat_check`.
-fn run(index: usize, config: &Config, seed: u64, mode: Mode, repeat_check: bool) {
+/// and every timer run, with the checks of `mode` on throughout, the
+/// auto-repeat check too with `repeat_check`, and the markers and the KS-25
+/// check of `oracle`. Returns the scenario, so that a test can read its
+/// steps.
+fn run(
+    index: usize,
+    config: &Config,
+    seed: u64,
+    mode: Mode,
+    repeat_check: bool,
+    oracle: Oracle,
+) -> Scenario {
     let mut rng = SplitMix64(seed.wrapping_mul(0x100) + index as u64);
-    let scenario = match config.blocker {
-        Some(BlockerMode::Swallow) => Scenario::with_bindings(with_alt_shift_blocker(config.ron)),
-        Some(BlockerMode::MaskOnly) => {
-            Scenario::with_bindings(with_alt_shift_mask_only_blocker(config.ron))
-        }
-        None => Scenario::from_ron(config.ron),
+    let (bindings, markers) = match oracle {
+        Oracle::None => (bindings_of(config), Vec::new()),
+        Oracle::Marked | Oracle::Checked => with_markers(bindings_of(config)),
     };
-    let mut scenario = scenario
-        .with_context(format!(
-            "config {}, seed {seed}, {mode:?} mode",
+    let context = match oracle {
+        Oracle::None => format!("config {}, seed {seed}, {mode:?} mode", config.name),
+        oracle => format!(
+            "config {}, seed {seed}, {mode:?} mode, {oracle:?} oracle",
             config.name
-        ))
+        ),
+    };
+    let mut scenario = Scenario::with_bindings(bindings)
+        .with_context(context)
         .check_nothing_stuck();
     // A `MaskOnly` blocker masks events it lets through, which the rule
     // does not cover. An Alt or Win pressed again where the hook cannot see
@@ -404,6 +520,9 @@ fn run(index: usize, config: &Config, seed: u64, mode: Mode, repeat_check: bool)
     if repeat_check {
         scenario = scenario.check_repeats_fire_only(&[BindAction::PressKey(VK_LEFT)]);
     }
+    if oracle == Oracle::Checked {
+        scenario = scenario.check_one_gesture_per_press(marker_keys(&markers));
+    }
 
     let mut held = [false; KEYS.len()];
     let mut later = [false; KEYS.len()];
@@ -419,45 +538,53 @@ fn run(index: usize, config: &Config, seed: u64, mode: Mode, repeat_check: bool)
             };
         }
     }
-    scenario.advance_ms(2000).expect_nothing_stuck();
+    scenario.advance_ms(2000).expect_nothing_stuck()
 }
 
-fn run_all(mode: Mode, repeat_check: bool) {
+/// How many seeds a property runs.
+fn seeds_of(mode: Mode) -> u64 {
+    match mode {
+        Mode::Strict | Mode::FocusWhole => SYMMETRY_SEEDS,
+        _ => SEEDS,
+    }
+}
+
+fn run_all(mode: Mode, repeat_check: bool, oracle: Oracle) {
     for (index, config) in CONFIGS.iter().enumerate() {
-        for seed in 0..SEEDS {
-            run(index, config, seed, mode, repeat_check);
+        for seed in 0..seeds_of(mode) {
+            run(index, config, seed, mode, repeat_check, oracle);
         }
     }
 }
 
 #[test]
 fn every_press_is_suppressed_or_passed_as_a_whole() {
-    run_all(Mode::Strict, false);
+    run_all(Mode::Strict, false, Oracle::Checked);
 }
 
 #[test]
 fn nothing_is_left_down_in_windows_across_focus_changes_and_lost_key_ups() {
-    run_all(Mode::Focus, false);
+    run_all(Mode::Focus, false, Oracle::None);
 }
 
 #[test]
 fn auto_repeats_fire_only_actions_that_repeat() {
-    run_all(Mode::Focus, true);
+    run_all(Mode::Focus, true, Oracle::None);
 }
 
 #[test]
 fn nothing_is_left_down_in_windows_when_the_hook_misses_key_downs() {
-    run_all(Mode::Unseen, false);
+    run_all(Mode::Unseen, false, Oracle::None);
 }
 
 #[test]
 fn every_press_is_suppressed_or_passed_as_a_whole_across_focus_changes() {
-    run_all(Mode::FocusWhole, false);
+    run_all(Mode::FocusWhole, false, Oracle::Checked);
 }
 
 #[test]
 fn no_key_up_reaches_windows_alone_across_focus_changes_unseen_presses_and_desktop_switches() {
-    run_all(Mode::Unlock, false);
+    run_all(Mode::Unlock, false, Oracle::None);
 }
 
 #[test]
@@ -465,5 +592,231 @@ fn no_key_sticks_and_no_key_up_reaches_windows_alone_when_hidden_modifier_events
     // Roadmap item 2.5, cut D11: with the main thread's read not due after
     // a hidden event, the engine's modifier flags can be stale, and no key
     // is left down in Windows nor gets a key-up there without its key-down.
-    run_all(Mode::Unnoticed, false);
+    run_all(Mode::Unnoticed, false, Oracle::None);
+}
+
+#[test]
+fn each_press_fires_at_most_one_of_its_gestures() {
+    // KS-25: the nine configs x 64 seeds, Strict mode, markers on, the check
+    // on. The rule does not depend on focus changes or hidden events.
+    for (index, config) in CONFIGS.iter().enumerate() {
+        for seed in 0..SEEDS {
+            run(index, config, seed, Mode::Strict, false, Oracle::Checked);
+        }
+    }
+}
+
+#[test]
+fn two_keys_released_inside_their_windows_fire_once_each() {
+    // The shape critique C2 traced: two presses with a Tap and a DoubleTap
+    // each, both released inside their windows, whose window timers are due
+    // at the same instant. The engine removes the timer-own record first,
+    // fires the closed windows and pushes its own action last, so the order
+    // of the removals and the order of the fires disagree; each fire still
+    // names the press of its own key.
+    let config = CONFIGS
+        .iter()
+        .find(|config| config.name == "tap_double_tap")
+        .expect("invariant: the config is in the list");
+    let (bindings, markers) = with_markers(bindings_of(config));
+    let scenario = Scenario::with_bindings(bindings)
+        .with_context("config tap_double_tap, two keys released inside their windows")
+        .check_one_gesture_per_press(marker_keys(&markers))
+        .down("CapsLock")
+        .down("LShift")
+        .advance_ms(50)
+        .up("LShift")
+        .advance_ms(50)
+        .up("CapsLock")
+        .advance_ms(200);
+    let last = scenario.steps().last().expect("invariant: the script ran");
+    assert_eq!(
+        last.fired,
+        vec![marker_action(0), marker_action(3)],
+        "the CapsLock Tap fires first, then the LShift Tap"
+    );
+    assert_eq!(
+        last.consumed,
+        vec![(0x0014, 4), (0x00A0, 3)],
+        "each fire consumed the record of its own key"
+    );
+}
+
+#[test]
+fn every_deferred_binding_gets_a_marker_of_its_own() {
+    for config in &CONFIGS {
+        let bindings = bindings_of(config);
+        let deferred = bindings
+            .iter()
+            .filter(|binding| is_deferred(binding))
+            .count();
+        let (marked, markers) = with_markers(bindings);
+        assert_eq!(
+            markers.len(),
+            deferred,
+            "config {}: one marker per deferred binding",
+            config.name
+        );
+        for (n, marker) in markers.iter().enumerate() {
+            for other in &markers[n + 1..] {
+                assert_ne!(
+                    marker.action, other.action,
+                    "config {}: two markers are the same action",
+                    config.name
+                );
+            }
+            for binding in &marked {
+                if !is_deferred(binding) {
+                    assert_ne!(
+                        binding.action, marker.action,
+                        "config {}: a marker equals another binding's action",
+                        config.name
+                    );
+                }
+            }
+        }
+        for binding in &marked {
+            if is_deferred(binding) {
+                assert!(
+                    markers.iter().any(|marker| marker.action == binding.action),
+                    "config {}: a deferred binding fires no marker",
+                    config.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_marker_rewrite_changes_only_the_fired_actions() {
+    // The oracle's soundness in both symmetry modes: the same generated
+    // script, once with the plain bindings and once with the markers, takes
+    // the same decisions and asks for the same timers.
+    for (index, config) in CONFIGS.iter().enumerate() {
+        let (_, markers) = with_markers(bindings_of(config));
+        for seed in 0..8u64 {
+            for mode in [Mode::Strict, Mode::FocusWhole] {
+                let plain = run(index, config, seed, mode, false, Oracle::None);
+                let marked = run(index, config, seed, mode, false, Oracle::Marked);
+                let context = format!("config {}, seed {seed}, {mode:?} mode", config.name);
+                assert_eq!(
+                    plain.steps().len(),
+                    marked.steps().len(),
+                    "{context}: the two runs have different steps"
+                );
+                for (plain, marked) in plain.steps().iter().zip(marked.steps()) {
+                    assert_eq!(plain.label, marked.label, "{context}");
+                    assert_eq!(plain.suppressed, marked.suppressed, "{context}");
+                    assert_eq!(plain.masked, marked.masked, "{context}");
+                    assert_eq!(plain.fired.len(), marked.fired.len(), "{context}");
+                    let unmapped: Vec<BindAction> = marked
+                        .fired
+                        .iter()
+                        .map(|action| unmark(action, &markers))
+                        .collect();
+                    assert_eq!(plain.fired, unmapped, "{context}");
+                    let plain_armed: Vec<_> = plain.armed.iter().copied().map(slot_seq).collect();
+                    let marked_armed: Vec<_> = marked.armed.iter().copied().map(slot_seq).collect();
+                    assert_eq!(plain_armed, marked_armed, "{context}");
+                    let plain_fired: Vec<_> =
+                        plain.fired_tokens.iter().copied().map(slot_seq).collect();
+                    let marked_fired: Vec<_> =
+                        marked.fired_tokens.iter().copied().map(slot_seq).collect();
+                    assert_eq!(plain_fired, marked_fired, "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_after_a_repeat_reports_no_armed_tokens() {
+    // `push_step` moves the per-step vectors into the step, so a step whose
+    // decision armed nothing reports none and the next step reports only its
+    // own tokens.
+    let config = CONFIGS
+        .iter()
+        .find(|config| config.name == "tap_double_tap")
+        .expect("invariant: the config is in the list");
+    let scenario = Scenario::with_bindings(bindings_of(config))
+        .down("CapsLock")
+        .repeat("CapsLock")
+        .up("CapsLock");
+    let steps = scenario.steps();
+    assert_eq!(
+        steps[0].armed.len(),
+        1,
+        "the key-down asks for the Hold's timer"
+    );
+    assert!(
+        steps[1].armed.is_empty(),
+        "a repeat arms nothing, and reports nothing"
+    );
+    assert_eq!(
+        steps[2].armed.len(),
+        1,
+        "the key-up asks for the window's timer only"
+    );
+    assert_ne!(
+        steps[0].armed, steps[2].armed,
+        "each step reports its own tokens"
+    );
+    assert!(
+        steps.iter().all(|step| step.fired_tokens.is_empty()),
+        "no timer ran"
+    );
+}
+
+/// The filler keys of the D10 script: a decided event of another key.
+const D10_FILLERS: [&str; 9] = [
+    "J", "K", "Space", "A", "F13", "F14", "F15", "F16", "CapsLock",
+];
+
+/// The delays of the D10 script, in milliseconds.
+const D10_DELAYS_MS: [u64; 5] = [0, 1, 20, 33, 49];
+
+#[test]
+fn a_swallowed_repeat_with_no_record_keeps_its_key_up_from_windows() {
+    // D10 (roadmap item 2.5): a modifier the main thread took from the OS
+    // and then never saw go up leaves the engine believing it is held with
+    // no record, so the next key-down of that key reads as an auto-repeat.
+    // The `Alt+Shift` blocker swallows it, and its key-up must not reach
+    // Windows, which has no key-down of it. The random modes never take
+    // this path, so the script pins it: the order of steps 3 to 5 is
+    // load-bearing, because a decided key event after `up_unnoticed` clears
+    // the stale flag.
+    for config in &CONFIGS {
+        for seed in 0..16u64 {
+            let mut rng = SplitMix64(seed);
+            let filler = D10_FILLERS[rng.below(D10_FILLERS.len())];
+            let delay = D10_DELAYS_MS[rng.below(D10_DELAYS_MS.len())];
+            Scenario::with_bindings(with_alt_shift_blocker(config.ron))
+                .with_context(format!("config {}, seed {seed}, D10 script", config.name))
+                .check_nothing_stuck()
+                .check_no_lone_key_up()
+                .down("LAlt")
+                .down_unseen("LShift")
+                .down(filler)
+                .up(filler)
+                .advance_ms(delay)
+                .up_unnoticed("LShift")
+                .down("LShift")
+                .expect_suppressed()
+                .up("LShift")
+                .expect_suppressed()
+                .up("LAlt")
+                .advance_ms(2000)
+                .expect_nothing_stuck();
+        }
+    }
+}
+
+#[test]
+fn the_press_symmetry_properties_run_at_least_ten_thousand_scripts() {
+    assert_eq!(seeds_of(Mode::Strict), seeds_of(Mode::FocusWhole));
+    let scripts = 2 * CONFIGS.len() as u64 * seeds_of(Mode::Strict);
+    assert!(
+        scripts >= 10_000,
+        "the press-symmetry properties run {scripts} scripts; roadmap item 3.4 asks for at least 10000"
+    );
 }

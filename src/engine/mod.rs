@@ -701,6 +701,21 @@ impl Engine {
         self.keys.is_active(vk)
     }
 
+    /// What `Gestures::record_ids` and `Gestures::take_fires` report; see
+    /// the KS-25 check of `engine::testing`.
+    #[cfg(test)]
+    pub(crate) fn gesture_record_ids(&self, out: &mut Vec<(u16, u64)>) {
+        self.gestures.record_ids(out);
+    }
+
+    /// The identities the gestures' fires consumed since the last call, in
+    /// the order their actions were pushed; see the KS-25 check of
+    /// `engine::testing`.
+    #[cfg(test)]
+    pub(crate) fn take_gesture_fires(&mut self, out: &mut Vec<(u16, u64)>) {
+        self.gestures.take_fires(out);
+    }
+
     /// Starts over for `reason` (roadmap item 2.3; KS-31).
     ///
     /// Every pending Tap, Hold, DoubleTap, chord and sequence is dropped, so
@@ -2078,5 +2093,73 @@ mod tests {
             !up.suppress,
             "a key-up whose key-down reached Windows must reach it too"
         );
+    }
+
+    /// The decision core is plain Rust: no lock, no thread, no `unsafe`, no
+    /// log and no clock of its own. The roadmap's `rg` acceptance cannot
+    /// pass literally, because the module's own doc and its
+    /// `#![forbid(unsafe_code)]` name `unsafe` and `Instant::now()`, so this
+    /// scan reads code only: comments, doc comments and the text of string
+    /// literals are out, and so is every file's tests module.
+    #[test]
+    fn the_decision_core_names_no_lock_thread_unsafe_log_or_clock() {
+        use std::path::Path;
+
+        use crate::scan::{code_lines, production_lines};
+
+        /// What no line of the decision core may name.
+        const FORBIDDEN: [&str; 6] = [
+            "Mutex",
+            "RwLock",
+            "thread::",
+            "unsafe",
+            "log::",
+            "Instant::now",
+        ];
+        /// The one line that names `unsafe`: the attribute that forbids it.
+        const ALLOWED: &str = "#![forbid(unsafe_code)]";
+        /// The `#[cfg(test)]` modules of the engine, which are not the
+        /// decision core.
+        const HARNESS: [&str; 3] = ["testing.rs", "scenarios.rs", "properties.rs"];
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("list the engine's sources")
+            .map(|entry| entry.expect("a folder entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                !HARNESS.contains(&name)
+            })
+            .collect();
+        files.sort();
+        assert!(
+            files.len() >= 10,
+            "the scan found the engine's sources: {files:?}"
+        );
+        let mut sites = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).expect("read a source file");
+            let code = code_lines(&text);
+            let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+            let name = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a file name");
+            for (index, line) in production_lines(&lines).iter().enumerate() {
+                if line.trim() == ALLOWED {
+                    continue;
+                }
+                for token in FORBIDDEN {
+                    if line.contains(token) {
+                        sites.push(format!("src/engine/{name}:{}: names {token}", index + 1));
+                    }
+                }
+            }
+        }
+        assert!(sites.is_empty(), "{}", sites.join("\n"));
     }
 }

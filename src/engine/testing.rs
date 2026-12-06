@@ -100,6 +100,7 @@
 //! [`Scenario::remapping_off`].
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -107,12 +108,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use super::{
     Decision, Engine, Env, InputSignal, KeyDirection, KeyEvent, ResetReason, Scheduler, TimerQueue,
-    sort_by_specificity,
+    TimerToken, sort_by_specificity,
 };
 use crate::config::{from_ron_str, from_ron_str_with_hotkeys};
 use crate::core::windows_actions::BindAction;
 use crate::data::binding::Binding;
 use crate::data::key_combination::KeyCombination;
+use crate::data::key_spec::KeySpec;
 use crate::data::vk_name::parse_vk;
 
 /// An [`Env`] with a hand-driven clock, a modelled OS key state and a
@@ -181,14 +183,21 @@ fn physical_key(name: &str) -> VIRTUAL_KEY {
 const ALT_AND_WIN: [VIRTUAL_KEY; 4] = [VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
 
 /// One step of a scenario and what the engine decided for it.
-struct Step {
-    label: String,
+pub(crate) struct Step {
+    pub(crate) label: String,
     /// `None` for steps that are not key events (`advance_ms`).
-    suppressed: Option<bool>,
+    pub(crate) suppressed: Option<bool>,
     /// Whether the engine asked for the menu mask key; `None` for steps
     /// that are not key events.
-    masked: Option<bool>,
-    fired: Vec<BindAction>,
+    pub(crate) masked: Option<bool>,
+    pub(crate) fired: Vec<BindAction>,
+    /// The tokens this step's decision asked for.
+    pub(crate) armed: Vec<TimerToken>,
+    /// The tokens whose timers this step ran.
+    pub(crate) fired_tokens: Vec<TimerToken>,
+    /// The identities the engine's gestures consumed by a fire in this
+    /// step, in the order their actions were pushed.
+    pub(crate) consumed: Vec<(u16, u64)>,
 }
 
 /// A scripted run of the engine. See the [module documentation](self).
@@ -202,6 +211,23 @@ pub(crate) struct Scenario {
     held: [bool; 256],
     timers: TimerQueue,
     steps: Vec<Step>,
+    /// The tokens the step being recorded asked for; moved into the step.
+    armed: Vec<TimerToken>,
+    /// The tokens whose timers the step being recorded ran; moved into it.
+    fired_tokens: Vec<TimerToken>,
+    /// The tokens armed on an auto-repeat, and the tokens armed by a timer
+    /// that ran from one of them; see
+    /// [`check_repeats_fire_only`](Self::check_repeats_fire_only).
+    tainted: Vec<TimerToken>,
+    /// Whether the step being recorded is a key-down, for the press
+    /// numbers of the KS-25 check.
+    step_key_down: bool,
+    /// The KS-25 check of
+    /// [`check_one_gesture_per_press`](Self::check_one_gesture_per_press),
+    /// when it is on.
+    gesture_check: Option<GestureCheck>,
+    /// Scratch for the identities the engine's gestures hold after a step.
+    after_ids: Vec<(u16, u64)>,
     /// Printed under a failure message.
     context: Option<String>,
     /// Whether [`check_press_symmetry`](Self::check_press_symmetry) is on.
@@ -265,6 +291,12 @@ impl Scenario {
             held: [false; 256],
             timers: TimerQueue::new(),
             steps: Vec::new(),
+            armed: Vec::new(),
+            fired_tokens: Vec::new(),
+            tainted: Vec::new(),
+            step_key_down: false,
+            gesture_check: None,
+            after_ids: Vec::new(),
             context: None,
             check_symmetry: false,
             press_suppressed: [None; 256],
@@ -326,6 +358,30 @@ impl Scenario {
     pub(crate) fn check_no_lone_key_up(mut self) -> Self {
         self.check_lone = true;
         self
+    }
+
+    /// From now on, every gesture fire must name a press of its own: the
+    /// press it consumed must be gone after the step, and no press number
+    /// may appear twice among the fires (KS-25). `markers` names the marker
+    /// action of every deferred binding and the keys of that binding; a
+    /// fire that equals no marker is no gesture fire and is not examined.
+    pub(crate) fn check_one_gesture_per_press(
+        mut self,
+        markers: Vec<(BindAction, Vec<KeySpec>)>,
+    ) -> Self {
+        self.gesture_check = Some(GestureCheck {
+            markers,
+            records_seen: Vec::new(),
+            press_no: HashMap::new(),
+            fired_presses: HashMap::new(),
+            next_no: 0,
+        });
+        self
+    }
+
+    /// Every step so far, in order.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
     }
 
     /// Replaces the bindings with those of `text`, loaded like
@@ -625,12 +681,22 @@ impl Scenario {
         let target = self.env.now + Duration::from_millis(ms);
         let mut fired = Vec::new();
         let mut woke = false;
+        let mut from_tainted = false;
         while let Some(timer) = self.timers.take_due(target) {
             woke = true;
+            self.fired_tokens.push(timer.token);
+            let tainted = self.tainted.contains(&timer.token);
+            from_tainted |= tainted;
             self.env.now = self.env.now.max(timer.due);
             let decision = self.engine.on_timer(timer.token);
             assert!(!decision.suppress, "a timer has no event to suppress");
             assert!(!decision.mask, "a timer has no event to mask");
+            if tainted {
+                // A timer armed on an auto-repeat hands its taint on to
+                // the timers its own decision asks for.
+                self.tainted
+                    .extend(decision.timers.iter().map(|request| request.token));
+            }
             self.engine.start_timers(decision.timers, &mut self.timers);
             fired.extend(decision.fire);
         }
@@ -640,6 +706,14 @@ impl Scenario {
             self.drain();
         }
         let label = format!("advance {ms} ms to {}", self.clock());
+        if from_tainted
+            && let Some(allowed) = &self.repeat_fire_allowed
+            && fired.iter().any(|action| !allowed.contains(action))
+        {
+            self.fail(&format!(
+                "{label}: fired {fired:?} from a timer armed on an auto-repeat; only {allowed:?} may fire on one"
+            ));
+        }
         self.push_step(label, None, None, fired);
         self
     }
@@ -915,6 +989,13 @@ impl Scenario {
         };
         let label = format!("{what} {key}{generic} at {}{later}", self.clock());
         let Decision { fire, timers, .. } = decision;
+        self.armed
+            .extend(timers.iter().map(|request| request.token));
+        if what == "repeat" {
+            self.tainted
+                .extend(timers.iter().map(|request| request.token));
+        }
+        self.step_key_down = down && what == "down";
         self.engine.start_timers(timers, &mut self.timers);
         // The main thread drains after the callback returned.
         self.drain();
@@ -1000,7 +1081,8 @@ impl Scenario {
         }
     }
 
-    /// Records a step, then runs the stuck check if it is on.
+    /// Records a step, then runs the gesture check if it is on and the
+    /// stuck check if it is on.
     #[track_caller]
     fn push_step(
         &mut self,
@@ -1009,12 +1091,28 @@ impl Scenario {
         masked: Option<bool>,
         fired: Vec<BindAction>,
     ) {
+        let mut consumed = Vec::new();
+        self.engine.take_gesture_fires(&mut consumed);
+        let key_down = std::mem::take(&mut self.step_key_down);
         self.steps.push(Step {
             label,
             suppressed,
             masked,
             fired,
+            armed: std::mem::take(&mut self.armed),
+            fired_tokens: std::mem::take(&mut self.fired_tokens),
+            consumed,
         });
+        if let Some(check) = self.gesture_check.as_mut() {
+            let step = self
+                .steps
+                .last()
+                .expect("invariant: the step was just pushed");
+            let result = check.examine(step, &self.engine, &mut self.after_ids, key_down);
+            if let Err(message) = result {
+                self.fail(&message);
+            }
+        }
         if self.check_stuck {
             self.fail_if_stuck();
         }
@@ -1051,7 +1149,7 @@ impl Scenario {
     }
 
     #[track_caller]
-    fn last_step(&self) -> &Step {
+    pub(crate) fn last_step(&self) -> &Step {
         match self.steps.last() {
             Some(step) => step,
             None => self.fail("no step to check yet"),
@@ -1141,4 +1239,207 @@ fn unseen_how(noticed: bool) -> &'static str {
     } else {
         "unseen by the hook and unnoticed"
     }
+}
+
+/// How many marker fires one step may carry before the KS-25 check gives up
+/// as a harness limit. The fires of a step are bounded by the engine's
+/// gesture records, which the keys of a script bound.
+const MAX_GESTURE_FIRES: usize = 8;
+
+/// The state of [`Scenario::check_one_gesture_per_press`] between two steps
+/// (KS-25): the identities the engine's gestures held after the last step,
+/// the press number of every identity seen, and what each press number has
+/// already fired.
+struct GestureCheck {
+    /// The marker action of every deferred binding and the keys of that
+    /// binding.
+    markers: Vec<(BindAction, Vec<KeySpec>)>,
+    /// The identities the engine's gestures held after the previous step.
+    records_seen: Vec<(u16, u64)>,
+    /// The press number of every identity seen so far.
+    press_no: HashMap<(u16, u64), u32>,
+    /// The first action that fired for a press number.
+    fired_presses: HashMap<u32, BindAction>,
+    /// How many presses the key-down steps of the script have numbered.
+    next_no: u32,
+}
+
+impl GestureCheck {
+    /// The press number of `id`, if the harness has seen it.
+    fn number_of(&self, id: (u16, u64)) -> Option<u32> {
+        self.press_no.get(&id).copied()
+    }
+
+    /// Examines `step`, which was just recorded, against the records the
+    /// engine's gestures hold now; `after` is scratch for those records and
+    /// `key_down` says whether the step was a key-down. `Err` carries the
+    /// failure message.
+    fn examine(
+        &mut self,
+        step: &Step,
+        engine: &Engine,
+        after: &mut Vec<(u16, u64)>,
+        key_down: bool,
+    ) -> Result<(), String> {
+        after.clear();
+        engine.gesture_record_ids(after);
+        let fires: Vec<&BindAction> = step
+            .fired
+            .iter()
+            .filter(|action| self.markers.iter().any(|(marker, _)| marker == *action))
+            .collect();
+        if !fires.is_empty() {
+            if fires.len() > MAX_GESTURE_FIRES {
+                return Err(format!(
+                    "{}: {} gesture fires in one step; the harness examines at most {MAX_GESTURE_FIRES}",
+                    step.label,
+                    fires.len()
+                ));
+            }
+            let mut claimed: Vec<(u16, u64)> = Vec::new();
+            // Every fire that gets past the checks below is one press
+            // resolved, so the fires before the one examined are the
+            // resolved ones.
+            for (resolved, marker) in fires.iter().enumerate() {
+                let keys = self
+                    .markers
+                    .iter()
+                    .find(|(candidate, _)| candidate == *marker)
+                    .expect("invariant: a fire that is a marker names a marker")
+                    .1
+                    .clone();
+                // `KeySpec::accepts` takes a `VIRTUAL_KEY`, as the engine's
+                // own match of a key against a group's keys does.
+                let accepts =
+                    |id: &(u16, u64)| keys.iter().any(|key| key.accepts(VIRTUAL_KEY(id.0)));
+                let claim = step
+                    .consumed
+                    .iter()
+                    .copied()
+                    .filter(|id| !claimed.contains(id) && accepts(id))
+                    .min_by_key(|id| (self.number_of(*id).unwrap_or(u32::MAX), id.1));
+                let Some(identity) = claim else {
+                    // The fire names no press of its own: the message comes
+                    // from the candidates among the records the engine held
+                    // before this step, which this binding's keys accept.
+                    let candidates: Vec<(u16, u64)> =
+                        self.records_seen.iter().copied().filter(accepts).collect();
+                    let fired = candidates.iter().copied().find(|id| {
+                        self.number_of(*id)
+                            .is_some_and(|number| self.fired_presses.contains_key(&number))
+                    });
+                    if let Some(candidate) = fired {
+                        let number = self
+                            .number_of(candidate)
+                            .expect("invariant: a candidate that fired has a press number");
+                        let first = self
+                            .fired_presses
+                            .get(&number)
+                            .expect("invariant: the press number fired");
+                        return Err(already_fired(
+                            &step.label,
+                            candidate.0,
+                            number,
+                            first,
+                            marker,
+                        ));
+                    }
+                    if let Some(candidate) =
+                        candidates.iter().copied().find(|id| after.contains(id))
+                    {
+                        let number = self
+                            .number_of(candidate)
+                            .expect("invariant: an identity seen has a press number");
+                        return Err(still_waits(&step.label, marker, candidate.0, number));
+                    }
+                    return Err(unresolved(&step.label, fires.len(), resolved));
+                };
+                let Some(number) = self.number_of(identity) else {
+                    // A claimed identity the harness never saw cannot occur:
+                    // every fire consumes a record that existed before its
+                    // call, and a step is one call.
+                    return Err(unresolved(&step.label, fires.len(), resolved));
+                };
+                claimed.push(identity);
+                if after.contains(&identity) {
+                    return Err(still_waits(&step.label, marker, identity.0, number));
+                }
+                if let Some(first) = self.fired_presses.get(&number) {
+                    return Err(already_fired(
+                        &step.label,
+                        identity.0,
+                        number,
+                        first,
+                        marker,
+                    ));
+                }
+                self.fired_presses.insert(number, (*marker).clone());
+            }
+        }
+        // Every identity the engine holds now and the harness has not seen
+        // gets a press number.
+        let last_key_down = self.next_no.saturating_sub(1);
+        for id in after.iter().copied() {
+            if self.records_seen.contains(&id) || self.press_no.contains_key(&id) {
+                continue;
+            }
+            let number = if key_down {
+                let number = self.next_no;
+                self.next_no += 1;
+                number
+            } else {
+                // A DoubleTap window that re-arms replaces one record of
+                // the key with one new record: the press goes on under the
+                // number it had.
+                let lost = self
+                    .records_seen
+                    .iter()
+                    .filter(|gone| gone.0 == id.0 && !after.contains(gone))
+                    .count();
+                let gained = after
+                    .iter()
+                    .filter(|other| other.0 == id.0 && !self.records_seen.contains(other))
+                    .count();
+                if lost == 1 && gained == 1 {
+                    self.records_seen
+                        .iter()
+                        .find(|gone| gone.0 == id.0 && !after.contains(gone))
+                        .and_then(|gone| self.number_of(*gone))
+                        .unwrap_or(last_key_down)
+                } else {
+                    last_key_down
+                }
+            };
+            self.press_no.insert(id, number);
+        }
+        std::mem::swap(&mut self.records_seen, after);
+        Ok(())
+    }
+}
+
+/// A marker fire that names no press of its own.
+fn unresolved(label: &str, fires: usize, resolved: usize) -> String {
+    format!(
+        "{label}: {fires} gesture fires but only {resolved} presses were resolved in this step; a press fires at most one of its Tap, Hold and DoubleTap (KS-25)"
+    )
+}
+
+/// A marker fire whose press still waits in the engine.
+fn still_waits(label: &str, marker: &BindAction, vk: u16, number: u32) -> String {
+    format!(
+        "{label}: {marker:?} fired for press {vk:#06X}/{number}, which still waits in the engine after the step; a press fires at most one of its Tap, Hold and DoubleTap (KS-25)"
+    )
+}
+
+/// A marker fire for a press that already fired.
+fn already_fired(
+    label: &str,
+    vk: u16,
+    number: u32,
+    first: &BindAction,
+    marker: &BindAction,
+) -> String {
+    format!(
+        "{label}: press {vk:#06X}/{number} already fired {first:?}; {marker:?} fired for it again; a press fires at most one of its Tap, Hold and DoubleTap (KS-25)"
+    )
 }

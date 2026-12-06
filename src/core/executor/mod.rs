@@ -67,6 +67,7 @@ use crate::core::windows_actions::{BindAction, launch_process, shell_open};
 use crate::data::sequence::{self, SequenceStep};
 use crate::logging::counters::{Counter, Counters};
 use crate::platform::clipboard;
+use crate::platform::message_loop::{self, Pumped};
 use crate::platform::timers::WaitableTimer;
 use paste::Ports;
 use runs::{Calls, Ctx, Job, Next, Runs};
@@ -285,6 +286,18 @@ impl ExecutorHandle {
     /// Posted after the job or the epoch it announces, so that a drain
     /// that missed them is followed by this wake. A lost or failed wake
     /// loses no job: it waits in the queue until the next one.
+    ///
+    /// No post can reach a thread that reuses this id (R-7, roadmap item
+    /// 3.4). Every post to the executor's thread runs on the main thread
+    /// before the executor is detached: `App::run` runs the main loop
+    /// (`main.run(hook)`), drops the main state, removes the hooks
+    /// (`hook.uninstall()`), drops the control window and stops the
+    /// watchdog before `AttachedExecutor::stop` detaches the executor
+    /// (`src/core/app.rs`). After a mid-session death the open join handle
+    /// (`join: Some(join)` in `Executor::start`) keeps the thread id
+    /// reserved, and a thread id is not reused while a handle to the thread
+    /// stays open: Raymond Chen, The Old New Thing, 2014-08-22,
+    /// https://devblogs.microsoft.com/oldnewthing/20140822-00/?p=173.
     fn wake(&self) {
         // SAFETY: PostThreadMessageW takes the thread id and the message by
         // value, reads no memory of ours and returns without waiting; WAKE
@@ -729,17 +742,7 @@ fn run_loop(
             Arming::Idle | Arming::Waiting => {}
         }
 
-        // SAFETY: the slice holds the Delay timer's handle, which `timer`
-        // keeps open across the call, and lives until the call returns; the
-        // call only reads it.
-        let woke = unsafe {
-            MsgWaitForMultipleObjectsEx(
-                Some(&[timer.handle()]),
-                INFINITE,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            )
-        };
+        let woke = wait_for_work(timer);
         if woke == WAIT_OBJECT_0 {
             timer.fired();
             continue;
@@ -754,38 +757,25 @@ fn run_loop(
         // A message waits. MWMO_INPUTAVAILABLE also counts one queued before
         // the wait began, such as the messages behind a WAKE that `pump`
         // left for after the drain.
-        if let Some(end) = pump(&mut msg) {
-            ending.get_or_insert(Ending::new(end));
+        match message_loop::pump(&mut msg, WAKE) {
+            Pumped::Quit => {
+                // Nothing of ours posts WM_QUIT; foreign code on this thread
+                // asked it to end its loop.
+                log::error!(
+                    "the action executor received WM_QUIT and stopped; Launch, OpenUrl, Text, Paste and Sequence do nothing until the daemon restarts"
+                );
+                ending.get_or_insert(Ending::new(End::Died));
+            }
+            Pumped::Wake | Pumped::Empty => {}
         }
     }
 }
 
-/// Takes this thread's messages until its queue is empty or a `WAKE` comes,
-/// which goes back to the drain at once. `Some(End::Died)` on `WM_QUIT`.
-fn pump(msg: &mut MSG) -> Option<End> {
-    // SAFETY: `msg` is the loop's local and outlives every call, which only
-    // writes it and removes the message from this thread's own queue.
-    while unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-        if msg.message == WM_QUIT {
-            // Nothing of ours posts WM_QUIT; foreign code on this thread
-            // asked it to end its loop.
-            log::error!(
-                "the action executor received WM_QUIT and stopped; Launch, OpenUrl, Text, Paste and Sequence do nothing until the daemon restarts"
-            );
-            return Some(End::Died);
-        }
-        if msg.hwnd.is_invalid() && msg.message == WAKE {
-            return None;
-        }
-        // COM's hidden windows, or a TimerProc's WM_TIMER.
-        // SAFETY: `msg` was filled by PeekMessageW above and outlives both
-        // calls, which only read it.
-        unsafe {
-            let _ = TranslateMessage(msg);
-            DispatchMessageW(msg);
-        }
-    }
-    None
+/// The executor's one wait: its Delay timer, for any input of this
+/// thread's queue. `timer` keeps the handle open across the call, which
+/// only reads it.
+fn wait_for_work(timer: &DelayTimer) -> WAIT_EVENT {
+    message_loop::wait(timer.handle(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
 }
 
 #[cfg(test)]
@@ -799,6 +789,7 @@ mod tests {
         APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::core::w;
 
     use super::runs::{Ctx, Job, Next, Runs};
     use super::testing::{
@@ -811,6 +802,107 @@ mod tests {
     use crate::logging::counters::{Counter, Counters};
     use crate::platform::clipboard::{CF_UNICODETEXT, FakeClipboard};
     use crate::platform::timers::{LONGEST, due_time};
+    use crate::scan::{code_lines, production_lines};
+
+    /// A message-only `STATIC` window of the calling thread, as an
+    /// integer, since an `HWND` is not `Send`.
+    fn message_only_window() -> isize {
+        // SAFETY: the class name is a static wide literal and the window
+        // name is null; HWND_MESSAGE makes a message-only window, which no
+        // other process enumerates or sends input to. No creation data is
+        // passed.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a message-only STATIC window is created");
+        hwnd.0 as isize
+    }
+
+    fn hwnd(raw: isize) -> HWND {
+        HWND(raw as *mut std::ffi::c_void)
+    }
+
+    #[test]
+    fn a_close_posted_behind_a_wake_is_dispatched_without_more_input() {
+        // The twin of the main loop's
+        // `a_message_posted_behind_a_wake_is_dispatched_without_more_input`,
+        // for the executor: `pump` goes back to the drain at a WAKE and
+        // leaves the messages behind it, which are then no longer new input.
+        // Without MWMO_INPUTAVAILABLE the wait would block on them until
+        // more input came; here nothing else comes until the WM_QUIT.
+        let (ready_tx, ready) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let looper = thread::spawn(move || {
+            let timer = DelayTimer::new(WaitableTimer::new().expect("a timer"));
+            let window = message_only_window();
+            // SAFETY: GetCurrentThreadId takes no arguments and reads no
+            // memory of ours.
+            let thread_id = unsafe { GetCurrentThreadId() };
+            // SAFETY: PostThreadMessageW and PostMessageW take their
+            // arguments by value and read no memory of ours; both post to
+            // this thread's own queue, a WAKE first and the window's
+            // WM_CLOSE behind it, and neither message carries a pointer.
+            unsafe {
+                PostThreadMessageW(thread_id, WAKE, WPARAM(0), LPARAM(0))
+                    .expect("this thread has a message queue");
+                PostMessageW(Some(hwnd(window)), WM_CLOSE, WPARAM(0), LPARAM(0))
+                    .expect("the window takes a posted message");
+            }
+            let _ = ready_tx.send((window, thread_id));
+            let mut msg = MSG::default();
+            loop {
+                let _ = wait_for_work(&timer);
+                if message_loop::pump(&mut msg, WAKE) == Pumped::Quit {
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        let (window, thread_id) = ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the loop thread is ready");
+
+        let begun = Instant::now();
+        let closed = loop {
+            // SAFETY: IsWindow only reads the handle's value; a window that
+            // was destroyed reads as no window.
+            if !unsafe { IsWindow(Some(hwnd(window))) }.as_bool() {
+                break true;
+            }
+            if begun.elapsed() > Duration::from_secs(1) {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+
+        // SAFETY: PostThreadMessageW takes its arguments by value and reads
+        // no memory of ours; it posts to the loop thread's own queue.
+        unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }
+            .expect("the loop thread has a message queue");
+        // A loop whose wait ignores queued messages needs new input to wake,
+        // so the end is waited for with a bound: a wrong flag fails the
+        // assertion below instead of hanging the suite.
+        let ended = done.recv_timeout(Duration::from_secs(5)).is_ok();
+        assert!(
+            closed,
+            "the WM_CLOSE posted behind a WAKE was not dispatched within 1 s"
+        );
+        assert!(ended, "the loop thread did not end on WM_QUIT within 5 s");
+        looper.join().expect("the loop thread does not panic");
+    }
 
     fn sequence(steps: Vec<SequenceStep>) -> BindAction {
         BindAction::Sequence(Arc::new(steps))
@@ -1020,15 +1112,65 @@ mod tests {
         // and well above the lateness of a high-resolution timer here
         // (under 1 ms); the median ignores the few gaps in which a loaded
         // machine did not run the executor thread at once.
+        //
+        // Lateness is noise and earliness is a defect: the hard invariant
+        // that no Delay ends early holds in every attempt (`delay_lateness`
+        // asserts it for each gap), and the test passes if any of three
+        // attempts has all three medians below the limit.
         let limit = Duration::from_millis(5);
-        for (ms, count) in [(5, 20), (20, 20), (50, 10)] {
-            let mut late = delay_lateness(ms, count);
-            late.sort();
-            let median = late[late.len() / 2];
-            assert!(
-                median < limit,
-                "Delay({ms}) ended {median:?} late in the median; sorted: {late:?}"
-            );
+        let mut failures = String::new();
+        for attempt in 1..=3 {
+            let mut late_medians = Vec::new();
+            for (ms, count) in [(5, 20), (20, 20), (50, 10)] {
+                let mut late = delay_lateness(ms, count);
+                late.sort();
+                let median = late[late.len() / 2];
+                if median >= limit {
+                    late_medians.push(format!(
+                        "Delay({ms}) ended {median:?} late in the median; sorted: {late:?}"
+                    ));
+                }
+            }
+            if late_medians.is_empty() {
+                return;
+            }
+            failures += &format!("attempt {attempt}:\n{}\n", late_medians.join("\n"));
+        }
+        panic!("no attempt had every median below {limit:?}:\n{failures}");
+    }
+
+    #[test]
+    fn a_delay_plan_arms_the_timer_for_its_deadline() {
+        // The arithmetic of `arm`, with no clock and no waiting: a table of
+        // `(next, now)` pairs pins the `Arming` it returns and the deadline
+        // the timer is set for. The rows run in order, so each sees the
+        // timer the row before it left.
+        fn kind(arming: &Arming) -> &'static str {
+            match arming {
+                Arming::Idle => "Idle",
+                Arming::Waiting => "Waiting",
+                Arming::Due => "Due",
+                Arming::Failed(_) => "Failed",
+            }
+        }
+
+        let now = Instant::now();
+        let at = now + Duration::from_millis(50);
+        let sooner = now + Duration::from_millis(20);
+        let later = now + Duration::from_millis(10);
+        let table = [
+            (Next::At(now), now, "Due", None),
+            (Next::Idle, now, "Idle", None),
+            (Next::At(at), now, "Waiting", Some(at)),
+            (Next::At(at), later, "Waiting", Some(at)),
+            (Next::At(sooner), now, "Waiting", Some(sooner)),
+            (Next::Idle, now, "Idle", None),
+        ];
+        let mut timer = DelayTimer::new(WaitableTimer::new().expect("a timer"));
+        for (next, now_at, want, armed) in table {
+            let arming = timer.arm(next, now_at);
+            assert_eq!(kind(&arming), want, "arm({next:?}, {now_at:?})");
+            assert_eq!(timer.armed, armed, "arm({next:?}, {now_at:?})");
         }
     }
 
@@ -1933,16 +2075,17 @@ mod tests {
     /// messages and its Delay timer at once, so that a message never waits
     /// for the timer nor the timer for a message. A paste's waits (a held
     /// modifier, a busy clipboard, the restore delay) are deadlines on the
-    /// same timer. The non-test lines of the files below count; the names
-    /// are assembled, so this test does not match itself.
+    /// same timer. The production code lines of the files below count; the
+    /// names are assembled, so this test does not match itself.
     #[test]
     fn macros_never_sleep_or_block_in_a_wait() {
-        let the_wait = concat!("MsgWaitFor", "MultipleObjectsEx(");
+        let the_wait = concat!("message_loop::", "wait(");
         let banned = [
             concat!("thread::", "sleep"),
             concat!("MsgWaitFor", "MultipleObjects"),
             concat!("WaitFor", "SingleObject"),
             concat!("GetMess", "ageW"),
+            the_wait,
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sites = Vec::new();
@@ -1954,14 +2097,9 @@ mod tests {
             "src/platform/clipboard.rs",
         ] {
             let text = std::fs::read_to_string(root.join(file)).expect("read a source file");
-            let lines: Vec<&str> = text.lines().collect();
-            let tests_at = lines
-                .windows(2)
-                .position(|pair| {
-                    pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {"
-                })
-                .unwrap_or_else(|| panic!("{file} has a tests module"));
-            for (index, line) in lines[..tests_at].iter().enumerate() {
+            let code = code_lines(&text);
+            let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+            for (index, line) in production_lines(&lines).iter().enumerate() {
                 if banned.iter().any(|name| line.contains(name)) {
                     sites.push(format!("{file}:{}: {}", index + 1, line.trim()));
                 }

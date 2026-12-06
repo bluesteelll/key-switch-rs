@@ -347,7 +347,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::scan::{cfg_not_test_block, code_of, scanned_sources};
+    use crate::scan::{cfg_not_test_block, code_lines, integration_sources, scanned_sources};
 
     #[test]
     fn the_system_installer_panics_at_every_call_under_test() {
@@ -414,15 +414,16 @@ mod tests {
     /// included: they are the code that only a test build compiles.
     fn scan_source(relative: &str, text: &str, findings: &mut Findings) {
         let lines: Vec<&str> = text.lines().collect();
+        let codes = code_lines(text);
         let allowed = if relative == INSTALLER_FILE {
-            findings.block = cfg_not_test_block(&lines, WIN32_BLOCK);
+            findings.block = cfg_not_test_block(text, WIN32_BLOCK);
             findings.block.clone()
         } else {
             None
         };
         for (index, line) in lines.iter().enumerate() {
             let number = index + 1;
-            let code = code_of(line);
+            let code = &codes[index];
             let calls: Vec<&str> = INSTALLERS
                 .into_iter()
                 .filter(|call| code.contains(call))
@@ -536,11 +537,11 @@ mod tests {
         } = findings;
 
         let mut integration = Vec::new();
-        for entry in std::fs::read_dir(root.join("tests")).expect("list tests") {
-            let path = entry.expect("a folder entry").path();
+        for path in integration_sources(root) {
             let text = std::fs::read_to_string(&path).expect("read an integration test");
+            let codes = code_lines(&text);
             for (index, line) in text.lines().enumerate() {
-                let code = code_of(line);
+                let code = &codes[index];
                 if INSTALLERS.iter().any(|call| code.contains(call)) || code.contains("core::app") {
                     integration.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
                 }

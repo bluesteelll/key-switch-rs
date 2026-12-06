@@ -189,6 +189,7 @@ pub fn log_dir(local_app_data: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::logging::testing::{capture, is_timestamped};
+    use crate::scan::code_lines;
 
     #[test]
     fn log_macros_reach_the_logger_with_a_timestamp() {
@@ -295,7 +296,8 @@ mod tests {
     /// line until its braces balance. Panics if there is none, so that a
     /// renamed function fails a scan loudly instead of passing it.
     fn fn_lines(text: &str, signature: &str) -> std::ops::RangeInclusive<usize> {
-        let lines: Vec<&str> = text.lines().collect();
+        let code = code_lines(text);
+        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
         let mut first = None;
         let mut depth = 0_i64;
         for (index, line) in lines[..tests_start(&lines)].iter().enumerate() {
@@ -363,7 +365,8 @@ mod tests {
 
         let callback = "src/hook/keyboard_hook_callback.rs";
         let text = std::fs::read_to_string(root.join(callback)).expect("read the hook callback");
-        let lines: Vec<&str> = text.lines().collect();
+        let code = code_lines(&text);
+        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
         let tests_at = lines
             .windows(2)
             .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
@@ -475,7 +478,8 @@ mod tests {
         let mut sites = Vec::new();
         for (file, signature) in hook_path {
             let text = std::fs::read_to_string(root.join(file)).expect("read a source file");
-            let lines: Vec<&str> = text.lines().collect();
+            let code = code_lines(&text);
+            let lines: Vec<&str> = code.iter().map(String::as_str).collect();
             let scanned = match signature {
                 Some(signature) => fn_lines(&text, signature),
                 None => 1..=tests_start(&lines),

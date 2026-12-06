@@ -485,7 +485,7 @@ mod tests {
     /// this file does not match itself.
     #[test]
     fn the_paste_adds_no_injection_site() {
-        use crate::scan::{code_of, production_lines, rust_files};
+        use crate::scan::{code_lines, production_lines, rust_files};
 
         let tokens: [(&str, &[(&str, usize)]); 3] = [
             (
@@ -539,10 +539,11 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(file).expect("read a source file");
-                let lines: Vec<&str> = text.lines().collect();
+                let code = code_lines(&text);
+                let lines: Vec<&str> = code.iter().map(String::as_str).collect();
                 let count = production_lines(&lines)
                     .iter()
-                    .filter(|line| code_of(line).contains(token))
+                    .filter(|line| line.contains(token))
                     .count();
                 if count > 0 {
                     found.push((relative, count));

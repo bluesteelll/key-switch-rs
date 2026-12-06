@@ -151,6 +151,9 @@ pub(super) struct Gestures {
     /// At most one per key.
     presses: Vec<Press>,
     due_holds: Vec<DueHold>,
+    /// The identities the fires of this state consumed, in push order.
+    #[cfg(test)]
+    fired: Vec<(u16, u64)>,
 }
 
 impl Gestures {
@@ -178,6 +181,8 @@ impl Gestures {
     ) -> Option<Instant> {
         if let Some(index) = self.presses.iter().position(|p| p.vk == vk) {
             let earlier = self.presses.remove(index);
+            #[cfg(test)]
+            let earlier_id = (earlier.vk, earlier.seq);
             match earlier.phase {
                 Phase::AwaitSecond {
                     due,
@@ -194,9 +199,15 @@ impl Gestures {
                         });
                     if completes {
                         fire.push(double);
+                        #[cfg(test)]
+                        self.fired.push(earlier_id);
                         return None;
                     }
+                    #[cfg(test)]
+                    let deferred_id = deferred_tap.as_ref().map(|_| earlier_id);
                     fire.extend(deferred_tap);
+                    #[cfg(test)]
+                    self.fired.extend(deferred_id);
                 }
                 Phase::Held { hold, .. } => {
                     if let Some((due, action)) = hold
@@ -282,7 +293,11 @@ impl Gestures {
                     },
                 });
             }
-            (Some(tap), None) => released.fired = Some(tap),
+            (Some(tap), None) => {
+                released.fired = Some(tap);
+                #[cfg(test)]
+                self.fired.push((press.vk, press.seq));
+            }
             (None, None) => {}
         }
         released
@@ -338,12 +353,16 @@ impl Gestures {
                 index += 1;
                 continue;
             }
+            #[cfg(test)]
+            let fired_id = (self.presses[index].vk, self.presses[index].seq);
             if let Phase::AwaitSecond {
                 deferred_tap: Some(tap),
                 ..
             } = self.presses.remove(index).phase
             {
                 fire.push(tap);
+                #[cfg(test)]
+                self.fired.push(fired_id);
             }
         }
     }
@@ -353,12 +372,18 @@ impl Gestures {
     /// Taps whose windows closed by then fire first, so that one whose own
     /// timer could not be started is not lost.
     pub(super) fn on_timer(&mut self, vk: u16, seq: u64, fire: &mut Vec<BindAction>) {
+        #[cfg(test)]
+        let mut fired_id = None;
         let fired = if let Some(index) = self
             .due_holds
             .iter()
             .position(|h| h.vk == vk && h.seq == seq)
         {
             let hold = self.due_holds.remove(index);
+            #[cfg(test)]
+            {
+                fired_id = Some((hold.vk, hold.seq));
+            }
             Some((hold.due, hold.action))
         } else {
             self.presses
@@ -367,7 +392,12 @@ impl Gestures {
                 .and_then(|index| {
                     let press = self.presses.remove(index);
                     let due = press.phase.timer_due()?;
-                    Some((due, press.phase.into_timer_action()?))
+                    let action = press.phase.into_timer_action()?;
+                    #[cfg(test)]
+                    {
+                        fired_id = Some((press.vk, press.seq));
+                    }
+                    Some((due, action))
                 })
         };
         let Some((due, action)) = fired else {
@@ -375,6 +405,8 @@ impl Gestures {
         };
         self.fire_closed_windows(due, fire);
         fire.push(action);
+        #[cfg(test)]
+        self.fired.extend(fired_id);
     }
 
     /// Fires every Tap that waits for a DoubleTap window closed by `now`.
@@ -393,12 +425,16 @@ impl Gestures {
                 index += 1;
                 continue;
             }
+            #[cfg(test)]
+            let fired_id = (self.presses[index].vk, self.presses[index].seq);
             if let Phase::AwaitSecond {
                 deferred_tap: Some(tap),
                 ..
             } = self.presses.remove(index).phase
             {
                 fire.push(tap);
+                #[cfg(test)]
+                self.fired.push(fired_id);
             }
         }
     }
@@ -444,6 +480,21 @@ impl Gestures {
     pub(super) fn clear(&mut self) {
         self.presses.clear();
         self.due_holds.clear();
+    }
+
+    /// Appends the identity of every press record and due Hold to `out`: its
+    /// key and the engine-wide number of its arming.
+    #[cfg(test)]
+    pub(super) fn record_ids(&self, out: &mut Vec<(u16, u64)>) {
+        out.extend(self.presses.iter().map(|press| (press.vk, press.seq)));
+        out.extend(self.due_holds.iter().map(|hold| (hold.vk, hold.seq)));
+    }
+
+    /// Appends the identity of every record a fire consumed since the last
+    /// call, in the order its action was pushed, and empties the collector.
+    #[cfg(test)]
+    pub(super) fn take_fires(&mut self, out: &mut Vec<(u16, u64)>) {
+        out.append(&mut self.fired);
     }
 
     /// Whether the press of `vk` is held, and with a Tap, a Hold and a

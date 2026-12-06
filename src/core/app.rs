@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::core::executor::{Executor, QUEUE_CAPACITY, Stopped, Win32Runner};
 use crate::data::binding::Binding;
 use crate::hook::control_window::ControlWindow;
+use crate::hook::installer::{self, Installer};
 use crate::hook::ipc_server::{self, DaemonControl, DaemonStatus};
 use crate::hook::keyboard_hook::KeyboardHook;
 use crate::hook::main_thread::{MainThread, MainThreadHandle};
@@ -63,6 +64,47 @@ impl AttachedExecutor {
 impl Drop for AttachedExecutor {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Removes the three hooks when `App::run` leaves by any path, a panic
+/// included. It is declared after the executor guard, the watchdog and the
+/// control window, so that it is dropped first: without it a panic on the
+/// main thread unwound through the bounded stops of the executor and the
+/// watchdog while the keyboard hook stayed installed and no thread pumped,
+/// so every key event on the system waited for `LowLevelHooksTimeout`
+/// (roadmap item 3.4, FU-1).
+struct HookGuard<'a, I: Installer> {
+    hook: &'static KeyboardHook,
+    installer: &'a I,
+    armed: bool,
+}
+
+impl<'a, I: Installer> HookGuard<'a, I> {
+    fn new(hook: &'static KeyboardHook, installer: &'a I) -> Self {
+        Self {
+            hook,
+            installer,
+            armed: true,
+        }
+    }
+
+    /// The hooks are removed by the caller; nothing is left to undo.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl<I: Installer> Drop for HookGuard<'_, I> {
+    fn drop(&mut self) {
+        // A second removal is safe: `uninstall_with` takes every handle out
+        // of its field before it removes it, so a path that already
+        // uninstalled has nothing left to undo. No panic in `drop`.
+        if self.armed
+            && let Err(error) = self.hook.uninstall_with(self.installer)
+        {
+            log::warn!("could not remove the keyboard hook on the way out: {error}");
+        }
     }
 }
 
@@ -243,6 +285,11 @@ impl App {
         // stopped; a failed WinEvent hook has already removed the keyboard
         // hook inside `install`.
         hook.install()?;
+        // The first statement after a successful install (ruling M6): from
+        // here on every way out of `run`, a panic included, removes the
+        // hooks before the control window, the watchdog and the executor are
+        // dropped.
+        let mut guard = HookGuard::new(hook, &installer::SYSTEM);
         // Once the foreground hook is live, so that a window change after
         // this read is a foreground event (roadmap item 2.3).
         main.refresh_foreground();
@@ -261,6 +308,7 @@ impl App {
             if let Err(error) = hook.uninstall() {
                 log::warn!("could not remove the keyboard hook: {error}");
             }
+            guard.disarm();
             return Err(format!("could not start the IPC server thread: {error}").into());
         }
         log::info!("IPC server listening (use `swch on/off/exit`)");
@@ -314,6 +362,7 @@ impl App {
 
         log::info!("Removing keyboard hook...");
         hook.uninstall()?;
+        guard.disarm();
         // After the hooks, so that the session service and the IME teardown
         // never run while the keyboard hook waits for this thread, and before
         // the executor's stop, which may wait 2 s.
@@ -393,6 +442,8 @@ mod tests {
     use crate::core::windows_actions::BindAction;
     use crate::data::key_combination::KeyCombination;
     use crate::hook::health::HookHealth;
+    use crate::hook::installer::{Call, FakeInstaller};
+    use crate::scan::{code_lines, production_lines};
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_F13;
 
     /// A hook of its own, leaked because `DaemonHandle` holds a `'static`
@@ -487,6 +538,178 @@ mod tests {
         assert!(start < position("hook.install()"));
         assert!(stop > position("hook.uninstall()?"));
         assert!(stop > position("drop(control_window)"));
+    }
+
+    #[test]
+    fn a_dropped_guard_removes_the_hooks_through_its_installer() {
+        let hook = leaked_hook();
+        let installer = FakeInstaller::new();
+        hook.install_with(&installer).expect("the fake installs");
+        let _ = installer.take_calls();
+
+        {
+            let _guard = HookGuard::new(hook, &installer);
+        }
+
+        assert_eq!(
+            installer.take_calls(),
+            [
+                Call::RemoveWinEvent(3),
+                Call::RemoveWinEvent(2),
+                Call::RemoveKeyboard(1),
+            ],
+            "the guard removed the desktop-switch hook, the foreground hook and the keyboard hook"
+        );
+        assert!(!hook.is_installed(), "the hook's handles are gone");
+        assert!(installer.keyboard_hooks().is_empty());
+    }
+
+    #[test]
+    fn a_disarmed_guard_removes_nothing() {
+        let hook = leaked_hook();
+        let installer = FakeInstaller::new();
+        hook.install_with(&installer).expect("the fake installs");
+        let _ = installer.take_calls();
+
+        {
+            let mut guard = HookGuard::new(hook, &installer);
+            guard.disarm();
+        }
+
+        assert!(
+            installer.take_calls().is_empty(),
+            "no unhook call is recorded"
+        );
+        assert!(hook.is_installed(), "the caller removed nothing yet");
+        hook.uninstall_with(&installer)
+            .expect("the fake removes the hooks");
+    }
+
+    /// Stands in for the executor's guard and the watchdog's, which `App::run`
+    /// declares before the hook guard: it reports, when it drops, the
+    /// keyboard calls the fake installer has recorded since its calls were
+    /// last taken, and how many keyboard hooks are installed after each.
+    struct Recorder<'a> {
+        installer: &'a FakeInstaller,
+        report: std::sync::mpsc::Sender<Vec<usize>>,
+    }
+
+    impl Drop for Recorder<'_> {
+        fn drop(&mut self) {
+            let _ = self.report.send(self.installer.keyboard_counts());
+        }
+    }
+
+    #[test]
+    fn the_guard_removes_the_hooks_before_the_later_guards_drop() {
+        // The ordering proof: were the guard declared before the recorders,
+        // they would drop first and report no keyboard call at all.
+        let hook = leaked_hook();
+        let installer = FakeInstaller::new();
+        hook.install_with(&installer).expect("the fake installs");
+        let _ = installer.take_calls();
+
+        let (report, observations) = std::sync::mpsc::channel();
+        {
+            let _executor = Recorder {
+                installer: &installer,
+                report: report.clone(),
+            };
+            let _watchdog = Recorder {
+                installer: &installer,
+                report: report.clone(),
+            };
+            let _guard = HookGuard::new(hook, &installer);
+        }
+        let observations: Vec<Vec<usize>> = observations.try_iter().collect();
+        assert_eq!(observations.len(), 2, "both recorders dropped");
+        for counts in &observations {
+            assert_eq!(
+                counts,
+                &[0],
+                "the guard's unhook call is already recorded, and left no hook installed"
+            );
+        }
+        assert!(!hook.is_installed());
+    }
+
+    #[test]
+    fn the_guard_is_declared_after_what_it_must_precede() {
+        // Ruling M6: the guard is the first statement after a successful
+        // `hook.install()?`, with nothing between the two, and it is declared
+        // after the executor guard, the watchdog and the control window, so
+        // that an unwind drops it first.
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core/app.rs"),
+        )
+        .expect("read src/core/app.rs");
+        let code = code_lines(&text);
+        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+        let production = production_lines(&lines);
+        let start = production
+            .iter()
+            .position(|line| line.contains("pub fn run(mut self)"))
+            .expect("App::run");
+        let run = &production[start..];
+        let position = |code: &str| {
+            run.iter()
+                .position(|line| line.contains(code))
+                .unwrap_or_else(|| panic!("App::run has `{code}`"))
+        };
+        let install = position("hook.install()?");
+        let guard = run[install + 1..]
+            .iter()
+            .position(|line| !line.trim().is_empty())
+            .map(|offset| install + 1 + offset)
+            .expect("a statement after the install");
+        assert!(
+            run[guard].contains("HookGuard::new("),
+            "the first statement after `hook.install()?` is the guard, not `{}`",
+            run[guard].trim()
+        );
+        for declared in [
+            "let mut executor = AttachedExecutor::attach(",
+            "let watchdog = ",
+            "let control_window = ",
+        ] {
+            assert!(
+                position(declared) < guard,
+                "`{declared}` is declared before the guard"
+            );
+        }
+        assert!(
+            guard < position("let ran = main.run(hook);"),
+            "the guard is declared before the main loop runs"
+        );
+        // `guard.disarm();` follows `hook.uninstall()` on both paths: the
+        // IPC server's failure and the normal teardown.
+        let uninstalls: Vec<usize> = (0..run.len())
+            .filter(|&index| run[index].contains("hook.uninstall"))
+            .collect();
+        let disarms: Vec<usize> = (0..run.len())
+            .filter(|&index| run[index].contains("guard.disarm();"))
+            .collect();
+        assert_eq!(
+            uninstalls.len(),
+            2,
+            "the two paths that remove the hooks: {uninstalls:?}"
+        );
+        assert_eq!(
+            disarms.len(),
+            2,
+            "the guard is disarmed on both: {disarms:?}"
+        );
+        for uninstall in uninstalls {
+            let disarm = disarms
+                .iter()
+                .copied()
+                .find(|&disarm| disarm > uninstall)
+                .expect("a disarm after each uninstall");
+            assert!(
+                disarm - uninstall <= 5,
+                "`guard.disarm();` follows `hook.uninstall` on that path"
+            );
+        }
     }
 
     #[test]
