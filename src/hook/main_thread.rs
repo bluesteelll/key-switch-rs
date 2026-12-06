@@ -97,6 +97,7 @@ use crate::hook::keyboard_hook::{KeyboardHook, Reinstalled};
 use crate::hook::keyboard_hook_callback::{HookEnv, carry_out, event_age_ms};
 use crate::logging::counters::{self, Counter};
 use crate::platform::foreground::ForegroundCache;
+use crate::platform::message_loop::{self, Pumped};
 use crate::platform::timers::WaitableTimer;
 
 /// The thread message that wakes the loop for a request.
@@ -815,19 +816,9 @@ impl MainThread {
                 awake_since = now;
                 continue;
             }
-            // SAFETY: the slice holds the gesture timer's handle, which the
-            // WaitableTimer in this thread's main state keeps open: only
-            // dropping `self` removes that state, and `self` is borrowed for
-            // the whole call. The slice lives until the call returns, which
-            // only reads it.
-            let woke = unsafe {
-                MsgWaitForMultipleObjectsEx(
-                    Some(&[timer]),
-                    INFINITE,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                )
-            };
+            // `timer` is the gesture timer's handle, which the WaitableTimer
+            // in this thread's main state keeps open for the whole call.
+            let woke = message_loop::wait(timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             awake_since = tick_count();
             if woke == WAIT_OBJECT_0 {
                 with_main(|main| main.timers.fired());
@@ -839,7 +830,7 @@ impl MainThread {
             // A message waits. MWMO_INPUTAVAILABLE also counts one queued
             // before the wait began, such as the messages behind a MAIN_WAKE
             // that `pump` left for after the drain.
-            if pump(&mut msg) {
+            if message_loop::pump(&mut msg, MAIN_WAKE) == Pumped::Quit {
                 return Ok(());
             }
         }
@@ -1013,30 +1004,6 @@ fn dispatch_sent_messages() {
     // sent messages it dispatches run this thread's own hook callbacks and
     // window procedures, outside the main state's borrow.
     let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
-}
-
-/// Step 4 of the loop: takes this thread's messages until its queue is
-/// empty or a `MAIN_WAKE` comes, which goes back to the drain at once. True
-/// on `WM_QUIT`.
-fn pump(msg: &mut MSG) -> bool {
-    // SAFETY: `msg` is the loop's local and outlives every call, which only
-    // writes it and removes the message from this thread's own queue. The
-    // hook callbacks run inside this call.
-    while unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-        if msg.message == WM_QUIT {
-            return true;
-        }
-        if msg.hwnd.is_invalid() && msg.message == MAIN_WAKE {
-            return false;
-        }
-        // SAFETY: `msg` was filled by PeekMessageW above and outlives both
-        // calls, which only read it.
-        unsafe {
-            let _ = TranslateMessage(msg);
-            DispatchMessageW(msg);
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -2086,15 +2053,33 @@ mod tests {
         assert_eq!(hidden_input_notes(), before + 3);
     }
 
-    /// The non-test lines of `text`: those before its `#[cfg(test)]` and
-    /// `mod tests {` pair.
-    fn non_test_lines(text: &str) -> Vec<&str> {
-        let lines: Vec<&str> = text.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
-            .unwrap_or(lines.len());
-        lines[..end].to_vec()
+    /// The production code lines of this file, and the index of
+    /// `MainThread::run` among them.
+    fn run_lines() -> (Vec<String>, usize) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text =
+            std::fs::read_to_string(root.join("src/hook/main_thread.rs")).expect("read the source");
+        let code = crate::scan::code_lines(&text);
+        let refs: Vec<&str> = code.iter().map(String::as_str).collect();
+        let production = crate::scan::production_lines(&refs);
+        let start = production
+            .iter()
+            .position(|line| line.contains("pub(crate) fn run("))
+            .expect("MainThread::run is there");
+        let lines: Vec<String> = production.iter().map(|line| (*line).to_owned()).collect();
+        (lines, start)
+    }
+
+    /// The index one past the last line of `MainThread::run`.
+    fn run_end(lines: &[String], start: usize) -> usize {
+        let mut depth = 0_i64;
+        for (index, line) in lines.iter().enumerate().skip(start) {
+            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+            if depth == 0 && index > start {
+                return index + 1;
+            }
+        }
+        lines.len()
     }
 
     #[test]
@@ -2102,14 +2087,7 @@ mod tests {
         // Roadmap item 2.5, E5: the check runs right before the wait, so
         // nothing is dispatched between a long stretch and the drain's read,
         // and the stretch starts again as soon as the wait returns.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let text =
-            std::fs::read_to_string(root.join("src/hook/main_thread.rs")).expect("read the source");
-        let lines = non_test_lines(&text);
-        let start = lines
-            .iter()
-            .position(|line| line.contains("pub(crate) fn run("))
-            .expect("MainThread::run is there");
+        let (lines, start) = run_lines();
         let at = |token: &str| {
             lines[start..]
                 .iter()
@@ -2118,13 +2096,16 @@ mod tests {
                 .unwrap_or_else(|| panic!("{token} in MainThread::run"))
         };
         let check = at("note_if_awake_too_long(");
-        let wait = at("MsgWaitForMultipleObjectsEx(");
+        let wait = at("message_loop::wait(");
         assert!(check < wait, "the check comes before the wait");
-        let wait_end = (wait..lines.len())
-            .find(|&index| lines[index].trim() == "};")
-            .expect("the wait's statement ends");
+        // The wait is one line; the next code line starts the stretch again.
+        let next = lines[wait + 1..]
+            .iter()
+            .position(|line| !line.trim().is_empty())
+            .map(|offset| wait + 1 + offset)
+            .expect("a code line follows the wait");
         assert_eq!(
-            lines[wait_end + 1].trim(),
+            lines[next].trim(),
             "awake_since = tick_count();",
             "the stretch starts again right after the wait"
         );
@@ -2136,14 +2117,7 @@ mod tests {
         // the drain, so the loop goes back to it (`continue`) with a fresh
         // stretch, and never waits on a note nobody reads. The wait has no
         // timeout.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let text =
-            std::fs::read_to_string(root.join("src/hook/main_thread.rs")).expect("read the source");
-        let lines = non_test_lines(&text);
-        let start = lines
-            .iter()
-            .position(|line| line.contains("pub(crate) fn run("))
-            .expect("MainThread::run is there");
+        let (lines, start) = run_lines();
         let at = |token: &str| {
             lines[start..]
                 .iter()
@@ -2152,8 +2126,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("{token} in MainThread::run"))
         };
         let check = at("note_if_awake_too_long(");
-        let wait = at("MsgWaitForMultipleObjectsEx(");
-        let between: Vec<&str> = lines[check..wait].iter().map(|line| line.trim()).collect();
+        let wait = at("message_loop::wait(");
+        assert!(check < wait, "the check comes before the wait");
+        let between: Vec<&str> = lines[check..wait]
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .collect();
         assert_eq!(
             between[..4],
             [
@@ -2164,6 +2143,38 @@ mod tests {
             ],
             "a note sends the loop back to the drain with a fresh stretch"
         );
+    }
+
+    #[test]
+    fn the_main_loop_waits_once_and_never_sleeps() {
+        // The loop waits once, through the shared helper, and never sleeps
+        // or blocks in a wait of its own: a second wait or a sleep would
+        // leave the hook callbacks undelivered for its duration.
+        let (lines, start) = run_lines();
+        let end = run_end(&lines, start);
+        let body: Vec<&str> = lines[start..end].iter().map(String::as_str).collect();
+        let banned = [
+            concat!("sle", "ep("),
+            concat!("MsgWaitFor", "MultipleObjectsEx("),
+            concat!("GetMess", "ageW("),
+            concat!("WaitFor", "SingleObject("),
+            concat!("WaitFor", "MultipleObjects("),
+        ];
+        let sites: Vec<&str> = body
+            .iter()
+            .copied()
+            .filter(|line| banned.iter().any(|name| line.contains(name)))
+            .collect();
+        assert!(
+            sites.is_empty(),
+            "MainThread::run waits or sleeps of its own: {sites:?}"
+        );
+        let waits: Vec<&str> = body
+            .iter()
+            .copied()
+            .filter(|line| line.contains("message_loop::wait("))
+            .collect();
+        assert_eq!(waits.len(), 1, "MainThread::run waits once: {waits:?}");
     }
 
     #[test]

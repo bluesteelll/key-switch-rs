@@ -17,5 +17,6 @@ pub mod clipboard;
 pub mod desktop;
 pub mod focus;
 pub mod foreground;
+pub mod message_loop;
 pub mod priority;
 pub mod timers;

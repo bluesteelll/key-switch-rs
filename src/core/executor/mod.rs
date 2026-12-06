@@ -67,6 +67,7 @@ use crate::core::windows_actions::{BindAction, launch_process, shell_open};
 use crate::data::sequence::{self, SequenceStep};
 use crate::logging::counters::{Counter, Counters};
 use crate::platform::clipboard;
+use crate::platform::message_loop::{self, Pumped};
 use crate::platform::timers::WaitableTimer;
 use paste::Ports;
 use runs::{Calls, Ctx, Job, Next, Runs};
@@ -729,17 +730,9 @@ fn run_loop(
             Arming::Idle | Arming::Waiting => {}
         }
 
-        // SAFETY: the slice holds the Delay timer's handle, which `timer`
-        // keeps open across the call, and lives until the call returns; the
-        // call only reads it.
-        let woke = unsafe {
-            MsgWaitForMultipleObjectsEx(
-                Some(&[timer.handle()]),
-                INFINITE,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            )
-        };
+        // `timer` keeps the Delay timer's handle open across the call,
+        // which only reads it.
+        let woke = message_loop::wait(timer.handle(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if woke == WAIT_OBJECT_0 {
             timer.fired();
             continue;
@@ -754,38 +747,18 @@ fn run_loop(
         // A message waits. MWMO_INPUTAVAILABLE also counts one queued before
         // the wait began, such as the messages behind a WAKE that `pump`
         // left for after the drain.
-        if let Some(end) = pump(&mut msg) {
-            ending.get_or_insert(Ending::new(end));
+        match message_loop::pump(&mut msg, WAKE) {
+            Pumped::Quit => {
+                // Nothing of ours posts WM_QUIT; foreign code on this thread
+                // asked it to end its loop.
+                log::error!(
+                    "the action executor received WM_QUIT and stopped; Launch, OpenUrl, Text, Paste and Sequence do nothing until the daemon restarts"
+                );
+                ending.get_or_insert(Ending::new(End::Died));
+            }
+            Pumped::Wake | Pumped::Empty => {}
         }
     }
-}
-
-/// Takes this thread's messages until its queue is empty or a `WAKE` comes,
-/// which goes back to the drain at once. `Some(End::Died)` on `WM_QUIT`.
-fn pump(msg: &mut MSG) -> Option<End> {
-    // SAFETY: `msg` is the loop's local and outlives every call, which only
-    // writes it and removes the message from this thread's own queue.
-    while unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-        if msg.message == WM_QUIT {
-            // Nothing of ours posts WM_QUIT; foreign code on this thread
-            // asked it to end its loop.
-            log::error!(
-                "the action executor received WM_QUIT and stopped; Launch, OpenUrl, Text, Paste and Sequence do nothing until the daemon restarts"
-            );
-            return Some(End::Died);
-        }
-        if msg.hwnd.is_invalid() && msg.message == WAKE {
-            return None;
-        }
-        // COM's hidden windows, or a TimerProc's WM_TIMER.
-        // SAFETY: `msg` was filled by PeekMessageW above and outlives both
-        // calls, which only read it.
-        unsafe {
-            let _ = TranslateMessage(msg);
-            DispatchMessageW(msg);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -811,6 +784,7 @@ mod tests {
     use crate::logging::counters::{Counter, Counters};
     use crate::platform::clipboard::{CF_UNICODETEXT, FakeClipboard};
     use crate::platform::timers::{LONGEST, due_time};
+    use crate::scan::{code_lines, production_lines};
 
     fn sequence(steps: Vec<SequenceStep>) -> BindAction {
         BindAction::Sequence(Arc::new(steps))
@@ -1933,16 +1907,17 @@ mod tests {
     /// messages and its Delay timer at once, so that a message never waits
     /// for the timer nor the timer for a message. A paste's waits (a held
     /// modifier, a busy clipboard, the restore delay) are deadlines on the
-    /// same timer. The non-test lines of the files below count; the names
-    /// are assembled, so this test does not match itself.
+    /// same timer. The production code lines of the files below count; the
+    /// names are assembled, so this test does not match itself.
     #[test]
     fn macros_never_sleep_or_block_in_a_wait() {
-        let the_wait = concat!("MsgWaitFor", "MultipleObjectsEx(");
+        let the_wait = concat!("message_loop::", "wait(");
         let banned = [
             concat!("thread::", "sleep"),
             concat!("MsgWaitFor", "MultipleObjects"),
             concat!("WaitFor", "SingleObject"),
             concat!("GetMess", "ageW"),
+            the_wait,
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sites = Vec::new();
@@ -1954,14 +1929,9 @@ mod tests {
             "src/platform/clipboard.rs",
         ] {
             let text = std::fs::read_to_string(root.join(file)).expect("read a source file");
-            let lines: Vec<&str> = text.lines().collect();
-            let tests_at = lines
-                .windows(2)
-                .position(|pair| {
-                    pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {"
-                })
-                .unwrap_or_else(|| panic!("{file} has a tests module"));
-            for (index, line) in lines[..tests_at].iter().enumerate() {
+            let code = code_lines(&text);
+            let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+            for (index, line) in production_lines(&lines).iter().enumerate() {
                 if banned.iter().any(|name| line.contains(name)) {
                     sites.push(format!("{file}:{}: {}", index + 1, line.trim()));
                 }
