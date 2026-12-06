@@ -590,4 +590,49 @@ mod tests {
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
+
+    #[test]
+    fn two_bindings_with_the_same_steps_complete_once() {
+        // Known issue 19: two bindings with the same steps share one pending
+        // entry, and the second binding's feed of the same key-down must not
+        // advance it. The sequence completes on the second press, with the
+        // action of the binding that started it.
+        let t0 = Instant::now();
+        let mut state = Sequences::new();
+        let steps = vec![combo(&[VK_F13]), combo(&[VK_F13])];
+
+        let first = state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::SwitchLanguage,
+            &steps,
+            GAP,
+            false,
+        );
+        assert!(matches!(first, SequenceOutcome::Advanced { .. }));
+        let second = state.on_key_down(
+            &down(VK_F13, t0),
+            &held(&[VK_F13]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+            false,
+        );
+        assert_eq!(second, SequenceOutcome::NotMatching);
+
+        let third = state.on_key_down(
+            &down(VK_F13, t0 + ms(100)),
+            &held(&[VK_F13]),
+            &BindAction::DoNothing,
+            &steps,
+            GAP,
+            false,
+        );
+        assert_eq!(
+            third,
+            SequenceOutcome::Completed {
+                action: BindAction::SwitchLanguage,
+            }
+        );
+    }
 }

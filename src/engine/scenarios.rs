@@ -4043,6 +4043,154 @@ fn a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat() {
 }
 
 #[test]
+fn two_sequence_bindings_with_the_same_steps_fire_the_first_once() {
+    // Known issue 19: two bindings with the same steps share one pending
+    // entry, and the second binding completed it on the first press.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage, when: AppEquals("a.exe")),
+            (sequence: (steps: ["F13", "F13"]), action: ToggleCapsLock, when: TitleContains("t")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn two_sequence_bindings_with_the_same_steps_fire_the_first_binding() {
+    // Known issue 19: the second binding reset the entry the first one
+    // started and began it again with its own action.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"]), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F14"]), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F14")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F14")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_chord_bound_twice_fires_once() {
+    // Known issue 19: the second binding re-armed an attempt with the
+    // completing key, so a further chord key inside the window fired again.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"]), action: SwitchLanguage),
+            (chord: (keys: ["J", "K"]), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("K")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("K")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("J")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn three_chord_bindings_fire_once_when_two_shapes_complete_in_one_key_down() {
+    // Two shapes of the chord table complete at one key-down, and a later
+    // binding with the first shape must not re-arm it.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"]), action: SwitchLanguage),
+            (chord: (keys: ["K", "L"]), action: ToggleCapsLock),
+            (chord: (keys: ["J", "K"]), action: PressKey("F15")),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("L")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("K")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock])
+    .up("K")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("J")
+    .expect_suppressed()
+    .up("L")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock]);
+}
+
+#[test]
+fn three_sequence_bindings_fire_once_when_two_shapes_complete_in_one_key_down() {
+    // The sequence case of the same shape: at the second press two shapes
+    // of the table complete, and the third binding with the first shape must
+    // not re-arm it.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F13+F14"]), action: ToggleCapsLock),
+            (sequence: (steps: ["F13", "F13"]), action: PressKey("F15")),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F14")
+    .expect_passed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock])
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .up("F14")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock]);
+}
+
+#[test]
 fn modifier_held_before_the_engine_saw_it_keeps_passing_once_a_repeat_passed() {
     // Ctrl, Alt, A and then Shift went down while remapping was off, so
     // Windows has all four down and Shift, pressed last, auto-repeats. The
