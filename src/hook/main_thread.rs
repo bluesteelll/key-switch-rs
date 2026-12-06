@@ -1342,6 +1342,7 @@ mod tests {
         // MWMO_INPUTAVAILABLE the wait would block on them until more input
         // came; here nothing else comes until the watchdog's WM_QUIT.
         let (ready_tx, ready) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
         let looper = thread::spawn(move || {
             let main = MainThread::new().expect("the main thread is set up");
             let hook = KeyboardHook::new();
@@ -1358,7 +1359,9 @@ mod tests {
                     .expect("the window takes a posted message");
             }
             let _ = ready_tx.send((window, handle));
-            main.run(&hook)
+            let outcome = main.run(&hook);
+            let _ = done_tx.send(());
+            outcome
         });
         let (window, handle) = ready
             .recv_timeout(Duration::from_secs(5))
@@ -1379,14 +1382,20 @@ mod tests {
         handle
             .request_exit()
             .expect("the loop thread takes WM_QUIT");
-        looper
-            .join()
-            .expect("the loop thread does not panic")
-            .expect("the loop ends on WM_QUIT without an error");
+        // A loop whose pump never consumes the wake message spins and never
+        // ends, so its end is waited for with a bound: a wrong pump fails the
+        // assertion below instead of hanging the suite. This is the bound the
+        // executor's twin has.
+        let ended = done.recv_timeout(Duration::from_secs(5)).is_ok();
         assert!(
             closed,
             "the WM_CLOSE posted behind a MAIN_WAKE was not dispatched within 1 s"
         );
+        assert!(ended, "the loop thread did not end on WM_QUIT within 5 s");
+        looper
+            .join()
+            .expect("the loop thread does not panic")
+            .expect("the loop ends on WM_QUIT without an error");
     }
 
     #[test]
