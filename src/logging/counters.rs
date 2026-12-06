@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How many counters there are.
-const SLOTS: usize = 13;
+const SLOTS: usize = 15;
 
 /// A condition that is counted instead of logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,14 @@ pub enum Counter {
     /// key builds no backlog (lane feat-clipboard-paste). A `Paste` step of
     /// a macro is never dropped.
     PasteDropped,
+    /// A keyboard callback ran 100 us or more, the budget of the hot path
+    /// (roadmap item 3.5), and ran no action on the hook thread. A
+    /// callback the OS preempted lands here too, so a count is evidence
+    /// and never a verdict on the decision path.
+    CallbackOverBudget,
+    /// A keyboard callback ran 100 us or more and ran an action on the
+    /// hook thread: the action's own cost is inside the measured time.
+    CallbackOverBudgetWithAction,
 }
 
 impl Counter {
@@ -90,11 +98,15 @@ impl Counter {
         Counter::WatchdogDesktopCheckFailed,
         Counter::HookLate,
         Counter::PasteDropped,
+        Counter::CallbackOverBudget,
+        Counter::CallbackOverBudgetWithAction,
     ];
 
     /// Whether a count of this counter makes the report a warning. Every
     /// counter does but `hook_late`, whose count only makes the main thread
-    /// read the modifiers again (roadmap item 2.5).
+    /// read the modifiers again (roadmap item 2.5), and the two
+    /// over-budget counters, whose counts are evidence and not a verdict
+    /// (roadmap item 3.5).
     pub fn warns(self) -> bool {
         match self {
             Counter::MenuMaskShort
@@ -109,7 +121,9 @@ impl Counter {
             | Counter::WatchdogTimerNotSet
             | Counter::WatchdogDesktopCheckFailed
             | Counter::PasteDropped => true,
-            Counter::HookLate => false,
+            Counter::HookLate
+            | Counter::CallbackOverBudget
+            | Counter::CallbackOverBudgetWithAction => false,
         }
     }
 }
@@ -130,6 +144,8 @@ impl fmt::Display for Counter {
             Counter::WatchdogDesktopCheckFailed => "watchdog_desktop_check_failed",
             Counter::HookLate => "hook_late",
             Counter::PasteDropped => "paste_dropped",
+            Counter::CallbackOverBudget => "callback_over_budget",
+            Counter::CallbackOverBudgetWithAction => "callback_over_budget_with_action",
         })
     }
 }
@@ -138,6 +154,18 @@ impl fmt::Display for Counter {
 /// every count is 0: the budget of the hook path (roadmap item 2.1).
 /// Normal callbacks take microseconds, so normal typing adds no line.
 pub const SLOW_CALLBACK: Duration = Duration::from_millis(5);
+
+/// A keyboard callback that ran this long or longer is over the budget of
+/// the hot path (roadmap item 3.5). The daemon counts such a callback;
+/// the bench measures it.
+pub const CALLBACK_BUDGET: Duration = Duration::from_micros(100);
+
+/// Whether a callback that ran for `ran` is over the budget of the hot
+/// path: 100 us or more, because the acceptance line says "under 100 us".
+/// A pure predicate, so that the threshold lives in one place.
+pub fn over_budget(ran: Duration) -> bool {
+    ran >= CALLBACK_BUDGET
+}
 
 /// One count per [`Counter`], and the longest keyboard callback.
 pub struct Counters {
@@ -180,6 +208,8 @@ impl Counters {
             Counter::WatchdogDesktopCheckFailed => &self.counts[10],
             Counter::HookLate => &self.counts[11],
             Counter::PasteDropped => &self.counts[12],
+            Counter::CallbackOverBudget => &self.counts[13],
+            Counter::CallbackOverBudgetWithAction => &self.counts[14],
         }
     }
 
@@ -325,12 +355,12 @@ mod tests {
     fn the_summary_names_every_counter_once_one_is_non_zero() {
         assert_eq!(
             text(Snapshot {
-                counts: [3, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0],
+                counts: [3, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 longest_callback: Duration::from_micros(42),
             })
             .as_deref(),
             Some(
-                "counters since the last report: menu_mask_short=3 key_press_short=0 hold_timer_not_started=1 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=2 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=0 paste_dropped=0 longest_callback_us=42"
+                "counters since the last report: menu_mask_short=3 key_press_short=0 hold_timer_not_started=1 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=2 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=0 paste_dropped=0 callback_over_budget=0 callback_over_budget_with_action=0 longest_callback_us=42"
             )
         );
     }
@@ -350,7 +380,7 @@ mod tests {
             late,
             Some(Report {
                 warns: false,
-                text: "counters since the last report: menu_mask_short=0 key_press_short=0 hold_timer_not_started=0 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=0 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=2 paste_dropped=0 longest_callback_us=30".to_owned()
+                text: "counters since the last report: menu_mask_short=0 key_press_short=0 hold_timer_not_started=0 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=0 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=2 paste_dropped=0 callback_over_budget=0 callback_over_budget_with_action=0 longest_callback_us=30".to_owned()
             })
         );
 
@@ -372,15 +402,22 @@ mod tests {
         assert_eq!(level, Some(true), "a warning with a slow callback");
 
         for counter in Counter::ALL {
-            assert_eq!(counter.warns(), counter != Counter::HookLate, "{counter}");
+            let quiet = matches!(
+                counter,
+                Counter::HookLate
+                    | Counter::CallbackOverBudget
+                    | Counter::CallbackOverBudgetWithAction
+            );
+            assert_eq!(counter.warns(), !quiet, "{counter}");
         }
     }
 
     #[test]
-    fn a_dropped_paste_is_reported_last_and_warns() {
-        // Lane feat-clipboard-paste: the new counter goes last, so every
-        // existing column keeps its place, and a dropped paste is a lost
-        // press, so it warns.
+    fn a_dropped_paste_is_reported_and_warns() {
+        // Lane feat-clipboard-paste: the counter keeps its place, so that
+        // every existing column keeps its own, and a dropped paste is a
+        // lost press, so it warns. The two over-budget counters come
+        // after it (roadmap item 3.5).
         let counters = Counters::new();
         counters.bump(Counter::PasteDropped);
         let report = summary(&counters.take()).expect("a count makes a report");
@@ -388,7 +425,14 @@ mod tests {
         assert!(
             report
                 .text
-                .ends_with(" hook_late=0 paste_dropped=1 longest_callback_us=0"),
+                .contains(" hook_late=0 paste_dropped=1 callback_over_budget=0"),
+            "{}",
+            report.text
+        );
+        assert!(
+            report
+                .text
+                .ends_with("callback_over_budget_with_action=0 longest_callback_us=0"),
             "{}",
             report.text
         );
@@ -404,7 +448,7 @@ mod tests {
 
         assert_eq!(
             counters.take().counts,
-            [0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            [0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(
             counters.take().counts,
@@ -448,7 +492,7 @@ mod tests {
             summary(&slow),
             Some(Report {
                 warns: true,
-                text: "counters since the last report: menu_mask_short=0 key_press_short=0 hold_timer_not_started=0 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=0 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=0 paste_dropped=0 longest_callback_us=5000".to_owned()
+                text: "counters since the last report: menu_mask_short=0 key_press_short=0 hold_timer_not_started=0 log_lines_dropped=0 executor_jobs_dropped=0 executor_unavailable=0 post_message_failed=0 main_state_refused=0 raw_input_unread=0 watchdog_timer_not_set=0 watchdog_desktop_check_failed=0 hook_late=0 paste_dropped=0 callback_over_budget=0 callback_over_budget_with_action=0 longest_callback_us=5000".to_owned()
             })
         );
     }
@@ -538,7 +582,9 @@ mod tests {
                 "watchdog_timer_not_set",
                 "watchdog_desktop_check_failed",
                 "hook_late",
-                "paste_dropped"
+                "paste_dropped",
+                "callback_over_budget",
+                "callback_over_budget_with_action"
             ]
         );
     }
