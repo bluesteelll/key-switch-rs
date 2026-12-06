@@ -52,7 +52,7 @@ The audit-era `KeyboardHook::active_keys`, an `[AtomicBool; 256]` with one flag 
 
 ### `allow_extra_modifiers`
 
-A per-binding flag for `keys` bindings, `false` by default ([src/config/schema.rs:71-76](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/schema.rs#L71-L76)). It turns off [exact modifier matching](#exact-modifier-matching) for one binding, so the binding fires while modifiers it does not name are held too. `true` on a `sequence` or `chord` binding is a load error. See [§7](config/kinds.md#s7).
+A per-binding flag for `keys` and `sequence` bindings, `false` by default ([src/config/schema.rs:71-76](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/schema.rs#L71-L76)). It turns off [exact modifier matching](#exact-modifier-matching) for one binding, so the binding fires while modifiers it does not name are held too; on a `sequence` it relaxes every step. `true` on a `chord` binding is a load error. See [§7](config/kinds.md#s7).
 
 ### AltGr
 

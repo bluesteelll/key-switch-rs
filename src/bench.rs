@@ -143,10 +143,18 @@
 //!   cache, the source the engine reads, and a row whose foreground window
 //!   has no title is reported as NOT MEASURED, so that it cannot pass
 //!   without having measured the title path.
+//! - R19 and R19w report a second line, `<id> (key-down samples)`: the
+//!   even indices of the row's samples, which are its `WM_KEYDOWN` half,
+//!   because the row alternates `WM_KEYDOWN` and `WM_KEYUP` from index 0
+//!   and its own median lands on the key-up half. The gate of
+//!   p3-3.2-seq-chord-matching compares those key-down means.
 //! - R19e: `Engine::on_key` over the bench's typing script with the
 //!   fifty-binding config, batch-timed: the mean of 1000 events per
 //!   sample, a fresh engine per sample, because R1-R3 sit at the 0.1 us
 //!   `Instant` floor. Evidence.
+//! - R20: `Engine::on_key` over a sequence start and completion of
+//!   `TYPING_CONFIG`'s `["F13", "F16"]`, batch-timed like R19e. It shows
+//!   what the key list of a completed sequence was worth. Evidence.
 //! - R17f: one `GetForegroundWindow`, the mean of 1000 calls per sample:
 //!   what a foreground read costs before it reads anything. Evidence.
 //! - R17p: one `PostMessageW` to the bench's own message-only window,
@@ -210,6 +218,9 @@ struct Row {
     id: &'static str,
     what: &'static str,
     samples: Vec<Duration>,
+    /// The key-down half of `samples`, for a row that times both halves
+    /// of a key press; `None` for every other row.
+    key_down: Option<Vec<Duration>>,
 }
 
 /// n, mean, p50, p99 and max of `samples`, in microseconds.
@@ -836,8 +847,8 @@ fn r18_main_thread_read(count: usize) -> Vec<Duration> {
 /// R19 and R19w: the key-down and key-up callbacks of the unbound A,
 /// alternating and both timed, with fifty bindings: the key path with
 /// fifty bindings. The two rows are built the same way, so that the gate
-/// of p3-3.2-seq-chord-matching (R19w's p50 against R19's) compares
-/// like with like.
+/// of p3-3.2-seq-chord-matching (R19w's key-down mean against R19's)
+/// compares like with like.
 fn r19_unbound_key(bindings: Vec<Binding>, events: usize) -> Vec<Duration> {
     get_hook().update_bindings(bindings);
     let mut samples = Vec::with_capacity(events);
@@ -847,6 +858,26 @@ fn r19_unbound_key(bindings: Vec<Binding>, events: usize) -> Vec<Duration> {
         samples.push(begun.elapsed());
     }
     samples
+}
+
+/// The key-down half of [`r19_unbound_key`]'s samples: the even indices,
+/// since the row alternates `WM_KEYDOWN` and `WM_KEYUP` from index 0. The
+/// gate of p3-3.2-seq-chord-matching compares these means, because the
+/// row's own median lands on the key-up half.
+fn key_down_samples(samples: &[Duration]) -> Vec<Duration> {
+    samples.iter().step_by(2).copied().collect()
+}
+
+/// R19: [`r19_unbound_key`] with its key-down half beside it.
+fn r19_row(bindings: Vec<Binding>, events: usize) -> Row {
+    let samples = r19_unbound_key(bindings, events);
+    let key_down = key_down_samples(&samples);
+    Row {
+        id: "R19",
+        what: "keyboard_hook_callback, unbound A down and up, 50 bindings",
+        samples,
+        key_down: Some(key_down),
+    }
 }
 
 /// R19b: the key-down callback of F5, whose binding wins because its
@@ -895,6 +926,7 @@ fn r19c_chord_key_down(events: usize) -> Vec<Duration> {
 fn r19w_row(main: &MainThread, events: usize) -> Row {
     let title_read = main.foreground_title().is_some();
     let samples = r19_unbound_key(budget_title_bindings(), events);
+    let key_down = key_down_samples(&samples);
     Row {
         id: "R19w",
         what: if title_read {
@@ -903,6 +935,7 @@ fn r19w_row(main: &MainThread, events: usize) -> Row {
             "NOT MEASURED, the foreground window has no title: keyboard_hook_callback, unbound A down and up, 50 bindings and four title conditions"
         },
         samples,
+        key_down: Some(key_down),
     }
 }
 
@@ -914,6 +947,36 @@ fn r19w_row(main: &MainThread, events: usize) -> Row {
 fn r19e_engine(samples: usize, events: usize) -> Vec<Duration> {
     let bindings = budget_bindings();
     let script = typing("The Quick brown Fox jumps over the Lazy dog and Types On ");
+    let divisor = u32::try_from(events).unwrap_or(u32::MAX);
+    let mut measured = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let env = BenchEnv::new();
+        let mut engine = Engine::new();
+        let begun = Instant::now();
+        for (step, event) in script.iter().cycle().take(events) {
+            env.advance(*step);
+            let decision = engine.on_key(*event, &bindings, &env);
+            env.seen(*event, decision.suppress);
+            let _ = std::hint::black_box(decision);
+        }
+        measured.push(begun.elapsed() / divisor);
+    }
+    measured
+}
+
+/// R20: `Engine::on_key` over a sequence start and completion of
+/// `TYPING_CONFIG`'s `["F13", "F16"]`, batch-timed like [`r19e_engine`]:
+/// the mean of `events` events per sample, a fresh engine per sample. It
+/// shows what the key list of a completed sequence was worth; it gates
+/// nothing.
+fn r20_sequence(samples: usize, events: usize) -> Vec<Duration> {
+    let bindings = bindings(TYPING_CONFIG);
+    let script = [
+        (0, KeyEvent::down(VK_F13)),
+        (30, KeyEvent::up(VK_F13)),
+        (30, KeyEvent::down(VK_F16)),
+        (30, KeyEvent::up(VK_F16)),
+    ];
     let divisor = u32::try_from(events).unwrap_or(u32::MAX);
     let mut measured = Vec::with_capacity(samples);
     for _ in 0..samples {
@@ -1709,21 +1772,25 @@ fn r8_under_load(count: usize) -> Vec<Row> {
             id: "R8/normal",
             what: "one-way delivery under load, loop at NORMAL",
             samples: normal_one_way,
+            key_down: None,
         },
         Row {
             id: "R8/highest",
             what: "one-way delivery under load, loop at HIGHEST",
             samples: highest_one_way,
+            key_down: None,
         },
         Row {
             id: "R8/normal-rt",
             what: "round trip under load, loop at NORMAL",
             samples: normal_trip,
+            key_down: None,
         },
         Row {
             id: "R8/highest-rt",
             what: "round trip under load, loop at HIGHEST",
             samples: highest_trip,
+            key_down: None,
         },
     ]
 }
@@ -1748,26 +1815,31 @@ fn latency_bench() {
             id: "R1",
             what: "Engine::on_key, typing script",
             samples: r1_typing(5, 10_000),
+            key_down: None,
         },
         Row {
             id: "R2",
             what: "Engine::on_key, Tap/Hold and Hold presses",
             samples: r2_gestures(10_000),
+            key_down: None,
         },
         Row {
             id: "R3",
             what: "Engine::on_timer, armed Holds",
             samples: r3_timers(10_000),
+            key_down: None,
         },
         Row {
             id: "R4",
             what: "keyboard_hook_callback, F13 DoNothing + A unbound",
             samples: r4_adapter(10_000),
+            key_down: None,
         },
         Row {
             id: "R5",
             what: "keyboard_hook_callback, F13 Hold(50) key-down",
             samples: r5_hold_press(200),
+            key_down: None,
         },
     ];
     for (ms, id, what) in [
@@ -1780,12 +1852,14 @@ fn latency_bench() {
             id,
             what,
             samples: r6_lateness(&main, ms, 10),
+            key_down: None,
         });
     }
     rows.push(Row {
         id: "R7",
         what: "SendMessageTimeoutW(WM_NULL) round trip to the loop",
         samples: r7_round_trip(1_000),
+        key_down: None,
     });
     if std::env::var_os("KS_BENCH_LOAD").is_some_and(|load| load == "1") {
         rows.extend(r8_under_load(300));
@@ -1798,6 +1872,7 @@ fn latency_bench() {
             id: "R9",
             what: "keyboard_hook_callback, F13 key-down, when: AppEquals (no match)",
             samples: r9_conditional_key_down(Condition::AppEquals("no-such.exe".to_owned()), 2_000),
+            key_down: None,
         },
         Row {
             id: "R10",
@@ -1806,87 +1881,105 @@ fn latency_bench() {
                 Condition::TitleContains("no-such-title".to_owned()),
                 2_000,
             ),
+            key_down: None,
         },
         Row {
             id: "R11",
             what: "keyboard_hook_callback, key-up of a swallowed F13",
             samples: r11_swallowed_key_up(2_000),
+            key_down: None,
         },
         Row {
             id: "R12",
             what: "keyboard_hook_callback, unbound A down and up",
             samples: r12_ordinary_key(2_000),
+            key_down: None,
         },
         Row {
             id: "R12m",
             what: "keyboard_hook_callback, unbound A key-down, the daemon's injected LCtrl down",
             samples: r12m_key_down_with_injected_modifiers(&[VK_LCONTROL], 2_000),
+            key_down: None,
         },
         Row {
             id: "R12m2",
             what: "keyboard_hook_callback, unbound A key-down, the daemon's injected LCtrl and LShift down",
             samples: r12m_key_down_with_injected_modifiers(&[VK_LCONTROL, VK_LSHIFT], 2_000),
+            key_down: None,
         },
         Row {
             id: "R13",
             what: "SendMessageTimeoutW(WM_NULL) round trip to the loop with the control window",
             samples: r13_round_trip_with_the_control_window(1_000),
+            key_down: None,
         },
         Row {
             id: "R14",
             what: "keyboard_hook_callback, unbound A down and up every 1 ms, hook watchdog ticking",
             samples: r14_steady_typing_with_the_watchdog(2_000, Duration::from_millis(1)),
+            key_down: None,
         },
         Row {
             id: "R14c",
             what: "R14 with no watchdog: same pacing, same post to a queue nobody reads",
             samples: r14c_paced_control(2_000, Duration::from_millis(1)),
+            key_down: None,
         },
         Row {
             id: "R15",
             what: "post + peek + dispatch of one message whose procedure reads raw input (rejected design)",
             samples: r15_raw_input_dispatch(2_000),
+            key_down: None,
         },
         Row {
             id: "R16",
             what: "keyboard_hook_callback, A key-down that wakes the idle hook watchdog",
             samples: r16_first_key_of_a_burst(1_000),
+            key_down: None,
         },
         Row {
             id: "R17t",
             what: "GetTickCount, per call (mean of 1000 per sample)",
             samples: r17t_tick_count(2_000),
+            key_down: None,
         },
         Row {
             id: "R17a",
             what: "GetAsyncKeyState(VK_F13), per call (mean of 1000 per sample)",
             samples: r17a_async_key_state(2_000),
+            key_down: None,
         },
         Row {
             id: "R18",
             what: "the main thread's read of the modifiers between key events (MainState::resync_if_due)",
             samples: r18_main_thread_read(2_000),
+            key_down: None,
         },
-        Row {
-            id: "R19",
-            what: "keyboard_hook_callback, unbound A down and up, 50 bindings",
-            samples: r19_unbound_key(budget_bindings(), 2_000),
-        },
+        r19_row(budget_bindings(), 2_000),
         Row {
             id: "R19b",
             what: "keyboard_hook_callback, F5 key-down whose binding wins, 50 bindings",
             samples: r19b_conditional_key_down(2_000),
+            key_down: None,
         },
         Row {
             id: "R19c",
             what: "keyboard_hook_callback, F9 key-down of a pending chord, 50 bindings",
             samples: r19c_chord_key_down(2_000),
+            key_down: None,
         },
         r19w_row(&main, 2_000),
         Row {
             id: "R19e",
             what: "Engine::on_key, typing script, 50 bindings (mean of 1000 events per sample)",
             samples: r19e_engine(2_000, 1_000),
+            key_down: None,
+        },
+        Row {
+            id: "R20",
+            what: "Engine::on_key, sequence start and completion (mean of 1000 events per sample)",
+            samples: r20_sequence(2_000, 1_000),
+            key_down: None,
         },
     ]);
     // SAFETY: GetForegroundWindow takes no arguments and reads no memory of
@@ -1906,6 +1999,7 @@ fn latency_bench() {
                 "NOT MEASURED, the class read failed (no foreground window, or it went away): GetClassWord(GCW_ATOM), per call"
             },
             samples: r17c,
+            key_down: None,
         },
         Row {
             id: "R17g",
@@ -1915,6 +2009,7 @@ fn latency_bench() {
                 "NOT MEASURED, the focus read failed (no foreground window, or it went away): focus_window_of, per call"
             },
             samples: r17g,
+            key_down: None,
         },
         Row {
             id: "R17f",
@@ -1924,16 +2019,19 @@ fn latency_bench() {
                 "NOT MEASURED, there was no foreground window: GetForegroundWindow, per call"
             },
             samples: r17f,
+            key_down: None,
         },
         Row {
             id: "R17p",
             what: "PostMessageW to the bench's own message-only window, drained outside the timing",
             samples: r17p,
+            key_down: None,
         },
         Row {
             id: "R27",
             what: "keyboard_hook_callback, F13 key-down bound to Text, queued for a recording executor",
             samples: r27_slow_action_key_down(BindAction::Text(Arc::from("Kind regards, Ivan")), 2_000),
+            key_down: None,
         },
         Row {
             id: "R27l",
@@ -1945,11 +2043,13 @@ fn latency_bench() {
                 },
                 2_000,
             ),
+            key_down: None,
         },
         Row {
             id: "R28",
             what: "keyboard_hook_callback, F13 key-down bound to Paste, queued for a recording executor that drops it behind a waiting Paste (fake clipboard and desk)",
             samples: r28_paste_key_down(2_000),
+            key_down: None,
         },
     ]);
     get_hook().update_bindings(Vec::new());
@@ -1965,6 +2065,17 @@ fn latency_bench() {
             row.what,
             summary(&row.samples)
         );
+        // A row that times both halves of a key press reports its
+        // key-down samples on a line of their own.
+        if let Some(key_down) = &row.key_down {
+            let _ = writeln!(
+                table,
+                "| {} (key-down samples) | {} {}",
+                row.id,
+                row.what,
+                summary(key_down)
+            );
+        }
     }
     let mut file = std::fs::OpenOptions::new()
         .create(true)

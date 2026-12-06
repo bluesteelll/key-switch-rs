@@ -12,7 +12,10 @@
 //! of the one that swallows (roadmap item 1.2, KS-05). The `tap_double_tap`
 //! config puts a Tap, a Hold and a DoubleTap on one key, and a Tap and a
 //! DoubleTap on a passing modifier, so that a Tap waits for its DoubleTap
-//! window and another key-down ends it (roadmap item 2.2).
+//! window and another key-down ends it (roadmap item 2.2). The
+//! `shared_key_groups` config puts a Hold on `Ctrl+CapsLock` next to a Tap
+//! and a DoubleTap on `CapsLock`, so that a due Hold and a Tap that waits
+//! for its DoubleTap window, of one key, can fire in one step (FU-O1).
 //!
 //! The scripts come from an in-house SplitMix64 generator with fixed seeds,
 //! so every run is the same, and a failure names its config, seed and mode
@@ -70,11 +73,11 @@
 
 use std::sync::Arc;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_LEFT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_LEFT};
 
 use super::TimerSlot;
 use super::scenarios::{with_alt_shift_blocker, with_alt_shift_mask_only_blocker};
-use super::testing::Scenario;
+use super::testing::{Scenario, Step};
 use crate::core::windows_actions::BindAction;
 use crate::data::binding::{Binding, BlockerMode};
 use crate::data::key_spec::KeySpec;
@@ -133,7 +136,7 @@ const DEFAULT_BINDINGS: &str = r#"( bindings: [
     (keys: "Alt+Shift+K", action: ToggleCapsLock),
 ] )"#;
 
-const CONFIGS: [Config; 9] = [
+const CONFIGS: [Config; 10] = [
     Config {
         name: "default",
         blocker: Some(BlockerMode::Swallow),
@@ -224,6 +227,15 @@ const CONFIGS: [Config; 9] = [
             (keys: "CapsLock", action: ToggleCapsLock, trigger: DoubleTap(300)),
             (keys: "LShift", action: SwitchLanguage, trigger: Tap(200)),
             (keys: "LShift", action: ToggleCapsLock, trigger: DoubleTap(300)),
+        ] )"#,
+    },
+    Config {
+        name: "shared_key_groups",
+        blocker: None,
+        ron: r#"( bindings: [
+            (keys: "Ctrl+CapsLock", action: SwitchLanguage, trigger: Hold(200)),
+            (keys: "CapsLock", action: ToggleCapsLock, trigger: Tap(200)),
+            (keys: "CapsLock", action: PressKey("LShift"), trigger: DoubleTap(300)),
         ] )"#,
     },
 ];
@@ -639,6 +651,127 @@ fn two_keys_released_inside_their_windows_fire_once_each() {
         last.consumed,
         vec![(0x0014, 4), (0x00A0, 3)],
         "each fire consumed the record of its own key"
+    );
+}
+
+#[test]
+fn a_due_hold_and_a_waiting_tap_of_one_key_fire_in_one_step_with_their_own_tokens() {
+    // FU-O1 (D8): one `advance_ms` call can run two timers of one key and
+    // record them in one step, the Hold's timer of the first press and the
+    // window timer of the Tap that waits for its DoubleTap window in the
+    // second. The oracle pairs each fire with the unclaimed identity of the
+    // step that its binding's keys accept and whose press number is
+    // smallest, so a swap of the two identities is invisible to it. This
+    // script knows which token each record was armed with and pins the
+    // pairing.
+    let config = CONFIGS
+        .iter()
+        .find(|config| config.name == "shared_key_groups")
+        .expect("invariant: the config is in the list");
+    let (bindings, markers) = with_markers(bindings_of(config));
+    let scenario = Scenario::with_bindings(bindings)
+        .with_context(
+            "config shared_key_groups, a due Hold and a waiting Tap of one key in one step",
+        )
+        .check_one_gesture_per_press(marker_keys(&markers))
+        .down("LCtrl")
+        .down("CapsLock")
+        .advance_ms_stalled(250)
+        .up("CapsLock")
+        .up("LCtrl")
+        .down("CapsLock")
+        .up("CapsLock")
+        .advance_ms_stalled(400)
+        .advance_ms(0);
+    let steps = scenario.steps();
+
+    // 1. The oracle's invariant, restated over the whole script: no identity
+    //    is consumed twice, and every step consumes as many identities as it
+    //    fires markers.
+    let mut seen: Vec<(u16, u64)> = Vec::new();
+    for step in steps {
+        let marker_fires = step
+            .fired
+            .iter()
+            .filter(|action| markers.iter().any(|marker| marker.action == **action))
+            .count();
+        assert_eq!(
+            step.consumed.len(),
+            marker_fires,
+            "{}: consumed {:?} for {marker_fires} marker fires",
+            step.label,
+            step.consumed
+        );
+        for identity in &step.consumed {
+            assert!(
+                !seen.contains(identity),
+                "{}: {identity:?} was consumed twice",
+                step.label
+            );
+            seen.push(*identity);
+        }
+    }
+
+    // 2. The shape was reached: exactly one step fires two markers, the
+    //    Hold's action and the deferred Tap's, in that order.
+    let two_fires: Vec<&Step> = steps
+        .iter()
+        .filter(|step| {
+            step.fired
+                .iter()
+                .filter(|action| markers.iter().any(|marker| marker.action == **action))
+                .count()
+                == 2
+        })
+        .collect();
+    assert_eq!(two_fires.len(), 1, "exactly one step fires two markers");
+    let shape = two_fires[0];
+    let unmapped: Vec<BindAction> = shape
+        .fired
+        .iter()
+        .map(|action| unmark(action, &markers))
+        .collect();
+    assert_eq!(
+        unmapped,
+        vec![BindAction::SwitchLanguage, BindAction::ToggleCapsLock],
+        "the Hold's timer fires first, the window timer of the waiting Tap second"
+    );
+    assert_eq!(shape.consumed.len(), 2, "two identities, one per fire");
+    assert!(
+        shape
+            .consumed
+            .iter()
+            .all(|identity| identity.0 == VK_CAPITAL.0),
+        "both identities name CapsLock: {:?}",
+        shape.consumed
+    );
+    assert_ne!(
+        shape.consumed[0].1, shape.consumed[1].1,
+        "the two identities carry two different numbers"
+    );
+
+    // 3. The pairing: the first identity is the Hold's token, armed by the
+    //    key-down of the first press; the second is the window's token,
+    //    armed by the key-up of the second press.
+    let gesture_seqs = |step: &Step| -> Vec<u64> {
+        step.armed
+            .iter()
+            .copied()
+            .map(slot_seq)
+            .filter(|(slot, _)| *slot == TimerSlot::Gesture(VK_CAPITAL.0))
+            .map(|(_, seq)| seq)
+            .collect()
+    };
+    let s1 = *gesture_seqs(&steps[1])
+        .first()
+        .expect("invariant: the first press arms the Hold's timer");
+    let s2 = *gesture_seqs(&steps[6])
+        .first()
+        .expect("invariant: the second press's key-up arms the window timer");
+    assert_eq!(
+        shape.consumed,
+        vec![(VK_CAPITAL.0, s1), (VK_CAPITAL.0, s2)],
+        "a swap of the two identities fails here, and the oracle does not see it"
     );
 }
 

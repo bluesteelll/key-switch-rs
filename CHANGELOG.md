@@ -358,6 +358,33 @@ minor version; such entries sit under **Changed** and start with
 
 ### Changed
 
+- The `when:` condition of a `sequence` or `chord` binding is asked only
+  once the key-down can change its shape (roadmap items 3.2 and 3.5): a
+  `chord` only for a key-down of one of its keys, a `sequence` only for a
+  trigger key of its first step or while an entry is pending, and neither
+  for a shape that this key-down has already fed. An unrelated key-down no
+  longer asks it, so a title condition no longer reads the foreground
+  window's title on the hook thread for such a key. A false `when:` still
+  changes nothing: the pending entry neither advances nor resets. Tests:
+  `engine::tests::a_sequence_and_a_chord_ask_nothing_of_the_foreground_for_an_unrelated_key`,
+  `engine::scenarios::a_false_when_neither_advances_nor_aborts_a_pending_sequence`.
+- **Breaking:** sequence steps match modifiers exactly, and
+  `allow_extra_modifiers: true` is accepted on `sequence` bindings (owner
+  decision, roadmap item 3.2). A step now matches like a `keys` binding on
+  its own key: its keys must be held and the modifiers held (Shift, Ctrl,
+  Alt, Win; either key of a pair counts) must be exactly the step's own. A
+  config whose step relied on matching with an unnamed modifier held changes
+  behaviour: the step no longer matches, its key-down passes and the action
+  does not fire. `allow_extra_modifiers: true` on the binding restores it;
+  on `chord` the flag stays a load error, with the message
+  `` `allow_extra_modifiers` applies only to `keys` and `sequence` bindings ``.
+  A chord keeps matching whatever modifiers are held. Tests:
+  `engine::sequences::tests::a_step_does_not_match_with_an_unnamed_modifier_held`,
+  `engine::scenarios::an_unnamed_modifier_held_before_step_0_stops_the_sequence`,
+  `engine::scenarios::allow_extra_modifiers_lets_a_later_step_match`,
+  `engine::scenarios::sided_shift_in_a_sequence_step_matches_only_its_side`,
+  `engine::scenarios::win_in_the_last_sequence_step_does_not_swallow_its_key_up`,
+  `config::loader::tests::allow_extra_modifiers_is_only_for_keys_and_sequence_bindings`.
 - The counters line of `daemon.log` carries two more fields,
   `callback_over_budget` and `callback_over_budget_with_action` (roadmap
   item 3.5), and is written at `[INFO]` when one of them is the only count
@@ -781,6 +808,53 @@ minor version; such entries sit under **Changed** and start with
 
 ### Fixed
 
+- KS-15 (roadmap item 3.2): a sequence step counts only on a key-down of
+  one of its own trigger keys. A step was a subset test over the keys
+  held, so with `["F13","F13"]` and F13 held, pressing `A` completed the
+  sequence and `A` was lost, and with `["F13","F14"]` an unrelated
+  key-down reset the pending entry and was counted as step 0 again. A key
+  pressed while a step's keys are held now neither completes nor re-arms
+  the sequence, and it passes. Tests:
+  `engine::sequences::tests::sequence_completes_on_rollover_of_unrelated_key`,
+  `engine::sequences::tests::an_unrelated_key_does_not_rearm_a_pending_entry`,
+  `engine::scenarios::a_rollover_key_does_not_complete_a_sequence`,
+  `engine::scenarios::a_rollover_key_does_not_rearm_a_sequence`,
+  `engine::scenarios::a_modifier_pressed_after_a_step_does_not_start_the_sequence`.
+- KS-16 (roadmap item 3.2): a key-down of a modifier the next step names no
+  longer aborts a pending sequence. For `["F13","Ctrl+S"]`, Ctrl after F13
+  now passes and the entry waits with its deadline unchanged, so `Ctrl+S`
+  completes; the modifier may also be released and pressed again between
+  the steps. A modifier the step does not name still resets the entry, and
+  the wait is sided: for `["F13","LShift+F14"]` RShift resets it. Tests:
+  `engine::sequences::tests::sequence_modifier_press_aborts_pending`,
+  `engine::sequences::tests::a_key_of_a_modifier_only_step_waits`,
+  `engine::scenarios::a_modifier_press_on_a_later_step_waits`,
+  `engine::scenarios::ctrl_released_and_pressed_again_between_steps_completes`.
+- F1 of roadmap item 2.3 (roadmap item 3.2): a completed sequence or chord no
+  longer marks any key's key-up as swallowed. A key with no record, pressed
+  where the hook could not see it, had its auto-repeats and its key-up
+  swallowed by a completion, and a key whose swallowed auto-repeat was on
+  record lost its later repeats and stopped counting for the menu mask.
+  Suppression now follows the key's own key-down only: `KeyState::mark_completed`,
+  the key lists of the two outcomes and the two marking loops are gone. Tests:
+  `engine::scenarios::a_completed_chord_leaves_a_key_with_no_record_alone`,
+  `engine::scenarios::a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat`.
+- Known issue 19 (roadmap item 3.2): one key-down feeds one sequence or
+  chord shape once. Two `sequence` bindings with the same steps shared one
+  pending entry, so with `["F13","F13"]` the second binding completed the
+  entry the first one had started and the action fired on a single press,
+  with `["F13","F14"]` the second binding's action ran instead of the
+  first one's, and a chord bound twice fired again for a further press of
+  one of its keys inside its window. Every key-down now carries a number,
+  a shape that this key-down has already started, advanced or completed is
+  not fed again, and the first binding in check order that matches runs its
+  action. Tests:
+  `engine::sequences::tests::two_bindings_with_the_same_steps_complete_once`,
+  `engine::scenarios::two_sequence_bindings_with_the_same_steps_fire_the_first_once`,
+  `engine::scenarios::two_sequence_bindings_with_the_same_steps_fire_the_first_binding`,
+  `engine::scenarios::a_chord_bound_twice_fires_once`,
+  `engine::scenarios::three_chord_bindings_fire_once_when_two_shapes_complete_in_one_key_down`,
+  `engine::scenarios::three_sequence_bindings_fire_once_when_two_shapes_complete_in_one_key_down`.
 - KS-01: `swch off` followed by `swch on` no longer leaves remapping dead.
   The keyboard and foreground hooks are installed once, on the daemon's
   main thread, and stay installed until it exits; they used to be removed

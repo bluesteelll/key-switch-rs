@@ -313,8 +313,10 @@ exactly the ones it names. `"CapsLock"` does not fire while Shift is held, and
 application. The binding's other keys must be held too; other non-modifier
 keys held at the same time do not matter. `allow_extra_modifiers: true` lets a
 binding fire while modifiers it does not name are held as well. It is valid
-on `keys` bindings only and a load error on `sequence` and `chord`, whose
-steps and keys match whatever modifiers are held.
+on `keys` and `sequence` bindings and a load error on `chord`, whose keys
+match whatever modifiers are held. A sequence step follows the same rule as a
+`keys` binding on its own key: with `["F13", "Ctrl+S"]`, Ctrl+Shift+S after
+F13 does not complete the sequence and `S` reaches the application.
 
 ```ron
 // Either Shift with CapsLock, and no other modifier: not Ctrl+Shift+CapsLock.
@@ -353,7 +355,9 @@ keys and `when:` never act on the same press: the one higher in the file wins
 every press. The election runs again on every auto-repeat. Auto-blockers,
 `sequence` and `chord` bindings keep their own rules next to the winner: a key
 that is also a sequence step or a chord key still drives the sequence or the
-chord, which swallows the key when it advances. The loader warns about a
+chord, which swallows the key when it advances. A sequence step matches like a
+`keys` binding on its own key, with exactly its own modifiers held, while a
+chord matches whatever modifiers are held. The loader warns about a
 binding that duplicates one above it (see [Errors](#errors)).
 
 ```ron
@@ -394,7 +398,7 @@ Each binding specifies **exactly one** of three trigger shapes:
 | Field          | Shape                                                                                                  | Fires when                                                              |
 | -------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
 | `keys: "..."`  | Plain combo string (e.g. `"Ctrl+Alt+L"`).                                                              | All keys of the combo are held, on the key-down of one of its own keys (see "Which key fires a binding" above). |
-| `sequence: (steps: [...], max_gap_ms: 500)` | Vim/Emacs-style ordered sequence. Each step is a combo string. `max_gap_ms` (default 500, 1 to 10000) is the maximum time between consecutive steps. | Steps pressed in order, each within `max_gap_ms` of the previous.       |
+| `sequence: (steps: [...], max_gap_ms: 500)` | Vim/Emacs-style ordered sequence. Each step is a combo string. `max_gap_ms` (default 500, 1 to 10000) is the maximum time between consecutive steps. | Steps pressed in order, each within `max_gap_ms` of the previous; each step matches like a `keys` binding on its own key (its keys held, exactly its own modifiers, unless `allow_extra_modifiers: true`). |
 | `chord: (keys: [...], window_ms: 50)`       | Simultaneous chord. `window_ms` (default 50, 1 to 10000, typical QMK COMBO_TERM) is how close together the presses must be. | All listed keys go down within `window_ms` of each other, in any order. |
 
 Examples:
@@ -411,18 +415,19 @@ Examples:
 ( chord: (keys: ["F13", "F14"], window_ms: 50),
   action: PressKey("Escape") )
 
-// Multi-step Emacs-style save (Ctrl held throughout)
+// Multi-step Emacs-style save (Ctrl may be released between the steps)
 ( sequence: (steps: ["Ctrl+X", "Ctrl+S"], max_gap_ms: 1000),
   action: ToggleCapsLock )
 ```
 
 **Important caveat — suppression-trap:**
 
-Sequence and Chord bindings **suppress** their trigger keys from the foreground app while waiting for the sequence/chord to complete. If the sequence times out or the user presses an unexpected key, the suppressed presses are **lost** — there's no replay buffer. Bind sequences/chords to keys you don't use in normal typing (e.g. function keys F13–F24, or rarely-used punctuation), otherwise text input will randomly drop characters.
+Sequence and Chord bindings **suppress** their trigger keys from the foreground app while waiting for the sequence/chord to complete. If the sequence times out or the user presses an unexpected key, the suppressed presses are **lost** — there's no replay buffer. Bind sequences/chords to keys you don't use in normal typing (e.g. function keys F13–F24, or rarely-used punctuation), otherwise text input will randomly drop characters. A step that does not match, for example because a modifier it does not name is held, does not swallow its key: the key reaches the application.
 
 **Restrictions:**
 
 - Sequence requires at least 2 steps. For a single combo use plain `keys: "..."` instead.
+- A sequence step matches like a `keys` binding on its own key: the modifiers held must be exactly the step's own, unless the binding sets `allow_extra_modifiers: true`. That flag is a load error on `chord`, whose keys match whatever modifiers are held.
 - Chord requires at least 2 keys. A single key is not a chord.
 - Chord keys cannot repeat or overlap: `chord: (keys: ["j", "j"])` and
   `chord: (keys: ["Shift", "LShift"])` are rejected, because one press would
@@ -649,7 +654,7 @@ as `binding #N [keys]: step #M: ...` so the failing step is unambiguous.
 | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `block_default`        | `true`; `false` for a `Tap`, `Hold` or `DoubleTap` binding made only of modifiers | Suppress the original OS key events (the press, its auto-repeats and its release) so the foreground app does not also see them. Set to `false` to let the keystroke pass through: an `Immediate` binding still fires, and a `Tap`, `Hold` or `DoubleTap` binding still detects its gesture. When several `keys` bindings match one press, only the binding that wins it, or its `Tap`/`Hold`/`DoubleTap` group, counts (see [Which binding wins](#combo-syntax-the-keys-field)). `Some(..)` and `None` (the default) load too. `sequence` and `chord` bindings ignore it. |
 | `block_original_combo` | `false`  | `true`, `false` or `MaskOnly` (experimental). Auto-install a blocker for the OS's default hotkey for this action's underlying function. Use when remapping language switching so Windows' own `Alt+Shift`/`Ctrl+Shift` go silent. The hotkey comes from `HKCU\Keyboard Layout\Toggle` (the value `Hotkey`, then `Language Hotkey`). When Windows has no language hotkey ("Not assigned" in its settings, value `"3"`), no blocker is added; `Alt+Shift` is assumed only when neither value names a hotkey or says `"3"`. The blocker acts only when Windows would see the hotkey's keys and no other key held: Alt, then Shift is blocked, while Alt, Tab, then Shift (Tab still held) reaches Windows. It is not added when any `keys` binding in the file, the flagged one included, uses exactly the hotkey's keys: that binding gets the hotkey, and where its `when:` does not match, the hotkey is not blocked. An auto-blocker that is added acts only where the `when:` of a binding that asked for it holds (KS-35): with `when: Not(AppEquals("game.exe"))` added to the default config's CapsLock binding, the Windows hotkey (`Alt+Shift` by default) reaches the game and switches the layout there, while CapsLock reaches it as CapsLock. Bindings that ask for a blocker of the same hotkey share one, which acts where any of their `when:` holds, and everywhere if one of them has no `when:`; their triggers are not inherited. The blocker never fires anything and never keeps a binding of yours that matches the same press from firing. Auto-blockers are listed last at startup. With `true` the blocker swallows the hotkey's second modifier (Shift pressed after Alt with no other key held, also when stepping back in the Alt+Tab switcher after releasing Tab) for that key's whole press, auto-repeats and release included, even after Alt is released; it still counts as held, so `Alt+Shift+X` bindings fire, and with Alt held the menu mask key keeps Alt's release from activating the menu bar. **`MaskOnly`** swallows nothing: the hotkey reaches Windows with the menu mask key (0xE8, see "Win and Alt" under [Combo syntax](#combo-syntax-the-keys-field)) sent on the key-down that completes it and again on the next key event, so `Ctrl+Shift+T`, `Alt+Shift+Tab` and `Alt+Shift+X` reach applications. It is experimental: it assumes that Windows switches the layout only on a clean press of its hotkey, which no test can check. Check it by hand (a bare `Alt+Shift` or `Ctrl+Shift` pressed and released several times must not switch the layout) and go back to `true` if it does. Startup lists such a blocker as `(masked, experimental)`. On a hotkey that is not made only of modifiers (the `` ` `` hotkey) `MaskOnly` blocks as `true` does, with a warning. |
-| `allow_extra_modifiers` | `false` | `keys` bindings only: also fire while modifiers the binding does not name are held. By default the held modifiers must be exactly the binding's own (see [Exact modifiers](#combo-syntax-the-keys-field)). A load error on `sequence` and `chord`. |
+| `allow_extra_modifiers` | `false` | `keys` and `sequence` bindings: also fire while modifiers the binding does not name are held; a sequence step matches like a `keys` binding on its own key. By default the held modifiers must be exactly the binding's own (see [Exact modifiers](#combo-syntax-the-keys-field)). A load error on `chord`. |
 | `repeat`               | `true` for `PressKey`, `Media(VolumeUp)`, `Media(VolumeDown)`; `false` otherwise | `keys` bindings with the `Immediate` trigger: fire again on every auto-repeat while the key is held. With `false` the action fires once per press; the repeats and the release are still swallowed when the press was. `repeat: true` is a load error on `Tap`, `Hold`, `DoubleTap`, `sequence` and `chord` bindings, which never fire on an auto-repeat; `repeat: false` is accepted there. The startup list marks a value that differs from the default with `[repeat]` or `[no repeat]`. Each repeat of a `PressKey` sends a new press and release, so for a toggle key (`CapsLock`, `NumLock`, `ScrollLock`) or a modifier write `repeat: false`: otherwise holding the trigger toggles the key at the repeat rate, or taps the modifier, where the real key held down toggles once or stays down. |
 | `when`                 | `Always` | Foreground-window guard. The binding fires only when the predicate matches. See [`Conditions`](#conditions-when-field) below.                                                        |
 
@@ -740,8 +745,9 @@ on every reload:
   — the later binding repeats an earlier one: the same kind (`keys`,
   `sequence` or `chord`) and keys (in any order for `keys` and `chord`, in
   order for `sequence` steps), the same trigger whatever its term, the same
-  `when:` written the same way and, for `keys`, the same
-  `allow_extra_modifiers`. The action does not count. Of two such `keys`
+  `when:` written the same way and the same `allow_extra_modifiers` (only
+  `keys` and `sequence` bindings can set it). The action does not count. Of
+  two such `keys`
   bindings only the first ever acts (see
   [Which binding wins](#combo-syntax-the-keys-field)). If the one you remove
   sets `block_original_combo: true`, move that flag to the one you keep:
@@ -973,7 +979,7 @@ elevated without a prompt; `swch` then talks to it normally.
 
 - **Native APIs first**: language switching, window operations and messages use Win32 calls; key output (`ToggleCapsLock`, `PressKey`, `Media`, macro `Text`/`Key`/`Combo`) is synthesized with `SendInput`; `Paste` goes through the clipboard (`OpenClipboard`, `SetClipboardData`) and one `SendInput` keystroke
 - **Global hook**: uses `WH_KEYBOARD_LL` to intercept all system keyboard events
-- **Exact, sided modifiers**: a binding fires only with exactly its own modifiers held (`allow_extra_modifiers: true` relaxes that per binding); `Shift` matches either Shift key and `LShift` only the left one, and the same for Ctrl, Alt and Win
+- **Exact, sided modifiers**: a binding fires only with exactly its own modifiers held (`allow_extra_modifiers: true` relaxes that per binding); `Shift` matches either Shift key and `LShift` only the left one, and the same for Ctrl, Alt and Win; a sequence step follows the same rule on its own key, a chord ignores the modifiers held
 - **Block default behavior**: configurable blocking of standard key actions, for every trigger; a `Tap`, `Hold` or `DoubleTap` on modifiers alone lets them through by default
 - **Auto-repeat policy**: holding the key of a `PressKey` or volume binding sends one press per auto-repeat, at the keyboard's repeat rate; every other action fires once per press unless the binding sets `repeat: true`
 - **Thread-safe**: `ArcSwap<Vec<Binding>>` for the binding list, atomics for the hook handles and the remapping switch, and the decision core owned by the main thread, which runs the hooks and every gesture timer, so no lock is taken on the key path; binding list can be hot-swapped atomically; a reload stops the macros still running, which belong to the old list

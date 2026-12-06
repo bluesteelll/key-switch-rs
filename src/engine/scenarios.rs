@@ -1411,15 +1411,18 @@ fn sided_shift_in_a_chord_is_only_its_side() {
 
 #[test]
 fn sided_shift_in_a_sequence_step_matches_only_its_side() {
+    // The modifier is pressed after step 0: step 0 matches with nothing
+    // else held, and the entry then waits for the modifier the next step
+    // names (KS-16).
     let config =
         r#"( bindings: [ (sequence: (steps: ["F13", "LShift+F14"]), action: SwitchLanguage) ] )"#;
     Scenario::from_ron(config)
-        .down("LShift")
-        .expect_passed()
         .down("F13")
         .expect_suppressed()
         .up("F13")
         .expect_suppressed()
+        .down("LShift")
+        .expect_passed()
         .down("F14")
         .expect_suppressed()
         .expect_fired(&[BindAction::SwitchLanguage])
@@ -1428,31 +1431,38 @@ fn sided_shift_in_a_sequence_step_matches_only_its_side() {
         .up("LShift")
         .expect_passed();
 
+    // The other side of the family: the wait does not cover it, so the
+    // entry breaks, and the step does not match with RShift held.
     Scenario::from_ron(config)
-        .down("RShift")
-        .expect_passed()
         .down("F13")
         .expect_suppressed()
         .up("F13")
         .expect_suppressed()
+        .down("RShift")
+        .expect_passed()
         .down("F14")
         .expect_passed()
         .expect_nothing_fired()
+        .up("F14")
+        .expect_passed()
+        .up("RShift")
+        .expect_passed()
         .expect_total_fired(&[]);
 }
 
 #[test]
 fn win_in_the_last_sequence_step_does_not_swallow_its_key_up() {
-    // Win's key-down reached the OS, so its key-up must too.
+    // Win is pressed after step 0, so the entry waits for it (KS-16), and
+    // since Win's key-down reached the OS, its key-up must too.
     Scenario::from_ron(
         r#"( bindings: [ (sequence: (steps: ["F13", "Win+F14"]), action: SwitchLanguage) ] )"#,
     )
-    .down("Win")
-    .expect_passed()
     .down("F13")
     .expect_suppressed()
     .up("F13")
     .expect_suppressed()
+    .down("Win")
+    .expect_passed()
     .down("F14")
     .expect_suppressed()
     .expect_fired(&[BindAction::SwitchLanguage])
@@ -1460,6 +1470,318 @@ fn win_in_the_last_sequence_step_does_not_swallow_its_key_up() {
     .expect_suppressed()
     .up("Win")
     .expect_passed();
+}
+
+#[test]
+fn a_rollover_key_does_not_complete_a_sequence() {
+    // KS-15: with F13 held, any key-down counted as the second step of
+    // ["F13", "F13"].
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("A")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("A")
+    .expect_passed()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn a_rollover_key_does_not_rearm_a_sequence() {
+    // KS-15: an unrelated key reset the pending entry and was counted as
+    // step 0 again, so F14 then completed the sequence.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "F14"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("A")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .up("A")
+    .expect_passed()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn a_modifier_pressed_after_a_step_does_not_start_the_sequence() {
+    // KS-15: a step was a subset test, so Ctrl pressed while X was held
+    // satisfied step 0 of ["Ctrl+X", "Ctrl+S"].
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+X", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("X")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("LCtrl")
+    .expect_passed()
+    .up("X")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn two_chords_with_different_windows_keep_their_own_deadline() {
+    // A pin, not a red: the timer token identifies one entry, so the 50 ms
+    // timer of ["J", "K"] expires only its own entry and the 2000 ms one
+    // stays armed.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"], window_ms: 50), action: SwitchLanguage),
+            (chord: (keys: ["J", "L"], window_ms: 2000), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .advance_ms_stalled(60)
+    .advance_ms(0)
+    .down("L")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::ToggleCapsLock])
+    .up("L")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::ToggleCapsLock]);
+}
+
+#[test]
+fn two_sequences_with_different_gaps_keep_their_own_deadline() {
+    // A pin, not a red: the same shape for two sequences of one table.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"], max_gap_ms: 200), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F15"], max_gap_ms: 2000), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .advance_ms_stalled(300)
+    .advance_ms(0)
+    .down("F15")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::ToggleCapsLock])
+    .up("F15")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::ToggleCapsLock]);
+}
+
+#[test]
+fn a_modifier_press_on_a_later_step_waits() {
+    // KS-16: after F13, Ctrl for ["F13", "Ctrl+S"] must not throw the
+    // pending entry away.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .check_press_symmetry()
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn ctrl_released_and_pressed_again_between_steps_completes() {
+    // KS-16 again: the modifier of a later step may be released and pressed
+    // again between the steps.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+X", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .down("X")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("X")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_sided_wait_does_not_survive_the_other_side_of_the_family() {
+    // A pin, not a red: the wait is sided and the match is not, so for
+    // ["F13", "LShift+F14"] RShift still resets the entry and F14 then
+    // passes, although holding both Shifts would have completed the step.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "LShift+F14"]), action: SwitchLanguage) ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("RShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("RShift")
+    .expect_passed()
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn an_unnamed_modifier_held_before_step_0_stops_the_sequence() {
+    // The exact-modifier rule at step 0: F13 does not start
+    // ["F13", "Ctrl+S"] while Ctrl is held.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("F13")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("F13")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn allow_extra_modifiers_lets_a_later_step_match() {
+    // With the flag an unnamed modifier neither blocks the match nor
+    // resets the pending entry.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage, allow_extra_modifiers: true) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("S")
+    .expect_suppressed()
+    .up("LShift")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn an_unnamed_modifier_breaks_a_later_step() {
+    // Coverage, not a red: an unnamed modifier still resets the pending
+    // entry. It is green on master, on the C5 tree and after C7.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["F13", "Ctrl+S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .up("F13")
+    .expect_suppressed()
+    .down("LCtrl")
+    .expect_passed()
+    .down("LShift")
+    .expect_passed()
+    .expect_nothing_fired()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
+fn a_later_step_does_not_match_with_a_modifier_only_step_0_names() {
+    // The exact-modifier rule at the next step of a pending entry, not
+    // only at step 0: Ctrl, which only step 0 names, is still held at S,
+    // so the step does not match, the entry is reset and S reaches the
+    // application. Without the rule the sequence would complete and
+    // swallow S.
+    Scenario::from_ron(
+        r#"( bindings: [ (sequence: (steps: ["Ctrl+F13", "S"]), action: SwitchLanguage) ] )"#,
+    )
+    .down("LCtrl")
+    .expect_passed()
+    .down("F13")
+    .expect_suppressed()
+    .up("F13")
+    .expect_suppressed()
+    .down("S")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("S")
+    .expect_passed()
+    .up("LCtrl")
+    .expect_passed()
+    .expect_total_fired(&[]);
 }
 
 // ---- Trigger key (KS-04) ----
@@ -3260,6 +3582,54 @@ fn held_hold_binding_with_repeating_action_fires_once_across_many_repeats() {
 }
 
 #[test]
+fn held_hold_binding_with_repeating_action_fires_once_when_one_repeat_is_followed_by_quiet() {
+    // The pin above sends ten repeats 33 ms apart, so a repeat that re-armed
+    // the Hold is always replaced before its term can elapse. One repeat and
+    // then quiet leaves that term free to fire, which is what a slow
+    // auto-repeat rate does.
+    let back = BindAction::PressKey(VK_BACK);
+    let scenario = Scenario::from_ron(
+        r#"( bindings: [ (keys: "F13", action: PressKey("Backspace"), trigger: Hold(200)) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .advance_ms(500)
+    .expect_fired(std::slice::from_ref(&back));
+    scenario
+        .repeat("F13")
+        .expect_suppressed()
+        .advance_ms(400)
+        .up("F13")
+        .expect_suppressed()
+        .expect_total_fired(std::slice::from_ref(&back));
+}
+
+#[test]
+fn a_repeat_inside_the_double_tap_window_does_not_restart_it() {
+    // A repeat inside the DoubleTap term is not a second press: the window
+    // the key-down opened still closes at +600 ms, so a press at +700 ms is
+    // a new first press and fires nothing.
+    Scenario::from_ron(
+        r#"( bindings: [ (keys: "F13", action: PressKey("Backspace"), trigger: DoubleTap(600)) ] )"#,
+    )
+    .down("F13")
+    .expect_suppressed()
+    .advance_ms(300)
+    .repeat("F13")
+    .expect_suppressed()
+    .advance_ms(100)
+    .up("F13")
+    .expect_suppressed()
+    .advance_ms(300)
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[]);
+}
+
+#[test]
 fn a_repeat_of_a_sequence_step_does_not_count_as_the_next_step() {
     // Both steps are the same key, so a repeat that reached the sequence
     // would complete it from a single physical press (KS-10, KS-06).
@@ -3674,6 +4044,257 @@ fn chord_completion_keeps_the_key_up_of_a_chord_key_whose_down_passed() {
     .expect_suppressed()
     .up("J")
     .expect_passed();
+}
+
+#[test]
+fn a_completed_chord_leaves_a_key_with_no_record_alone() {
+    // F1 of roadmap item 2.3: a completed chord marked every key of the
+    // chord whose key-down the engine had not passed, so a key the hook
+    // never saw had its auto-repeats and its key-up swallowed. LShift went
+    // down where the hook could not see it; the main thread's read takes it
+    // from Windows, so the engine holds it with no record, and a chord that
+    // completes must leave it alone.
+    Scenario::from_ron(
+        r#"( bindings: [ (chord: (keys: ["Shift", "Space"], window_ms: 2000), action: SwitchLanguage) ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("LShift")
+    .expect_suppressed()
+    .up("LShift")
+    .expect_suppressed()
+    .down_unseen("LShift")
+    .hidden_input_noted()
+    .down("Space")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .repeat("LShift")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .up("Space")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat() {
+    // The pin of the cut's finding M1: a key whose key-down the hook never
+    // saw and whose auto-repeat a binding swallowed keeps the
+    // `RepeatSuppressed` record. A completed chord must not upgrade it to
+    // `Suppressed`, or the later repeats of that key are swallowed and the
+    // key stops counting for the menu mask.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["Alt", "Space"], window_ms: 2000), action: SwitchLanguage),
+            (keys: "LAlt", action: DoNothing, block_default: true, when: AppEquals("a.exe")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("LAlt")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::DoNothing])
+    .up("LAlt")
+    .expect_suppressed()
+    .down_unseen("LAlt")
+    .hidden_input_noted()
+    .repeat("LAlt")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .foreground("b.exe", "t")
+    .foreground_changed()
+    .down("Space")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .expect_masked()
+    .repeat("LAlt")
+    .expect_passed()
+    .up("LAlt")
+    .expect_passed()
+    .up("Space")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::DoNothing, BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn two_sequence_bindings_with_the_same_steps_fire_the_first_once() {
+    // Known issue 19: two bindings with the same steps share one pending
+    // entry, and the second binding completed it on the first press.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage, when: AppEquals("a.exe")),
+            (sequence: (steps: ["F13", "F13"]), action: ToggleCapsLock, when: TitleContains("t")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F13")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn two_sequence_bindings_with_the_same_steps_fire_the_first_binding() {
+    // Known issue 19: the second binding reset the entry the first one
+    // started and began it again with its own action.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"]), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F14"]), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F14")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F14")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_false_when_neither_advances_nor_aborts_a_pending_sequence() {
+    // Roadmap item 3.2: the condition is asked only once the key-down can
+    // change the shape, and before any mutation, so a false one skips the
+    // binding and the pending entry neither advances nor resets
+    // (book/src/config/kinds.md, section 8.2 item 10).
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F14"], max_gap_ms: 500), action: SwitchLanguage, when: AppEquals("a.exe")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .foreground("b.exe", "t")
+    .down("F14")
+    .expect_passed()
+    .expect_nothing_fired()
+    .up("F14")
+    .expect_passed()
+    .foreground("a.exe", "t")
+    .down("F14")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("F14")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_chord_bound_twice_fires_once() {
+    // Known issue 19: the second binding re-armed an attempt with the
+    // completing key, so a further chord key inside the window fired again.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"]), action: SwitchLanguage),
+            (chord: (keys: ["J", "K"]), action: ToggleCapsLock),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("K")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .up("K")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("J")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn three_chord_bindings_fire_once_when_two_shapes_complete_in_one_key_down() {
+    // Two shapes of the chord table complete at one key-down, and a later
+    // binding with the first shape must not re-arm it.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["J", "K"]), action: SwitchLanguage),
+            (chord: (keys: ["K", "L"]), action: ToggleCapsLock),
+            (chord: (keys: ["J", "K"]), action: PressKey("F15")),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("L")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .down("K")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock])
+    .up("K")
+    .expect_suppressed()
+    .up("J")
+    .expect_suppressed()
+    .down("J")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("J")
+    .expect_suppressed()
+    .up("L")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock]);
+}
+
+#[test]
+fn three_sequence_bindings_fire_once_when_two_shapes_complete_in_one_key_down() {
+    // The sequence case of the same shape: at the second press two shapes
+    // of the table complete, and the third binding with the first shape must
+    // not re-arm it.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (sequence: (steps: ["F13", "F13"]), action: SwitchLanguage),
+            (sequence: (steps: ["F13", "F13+F14"]), action: ToggleCapsLock),
+            (sequence: (steps: ["F13", "F13"]), action: PressKey("F15")),
+        ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("F14")
+    .expect_passed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock])
+    .up("F13")
+    .expect_suppressed()
+    .down("F13")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .up("F13")
+    .expect_suppressed()
+    .up("F14")
+    .expect_passed()
+    .expect_total_fired(&[BindAction::SwitchLanguage, BindAction::ToggleCapsLock]);
 }
 
 #[test]
@@ -6059,4 +6680,43 @@ fn context_is_printed_with_a_failure() {
         .with_context("seed 7")
         .down("CapsLock")
         .expect_passed();
+}
+
+/// The manual checks of roadmap item 3.2. Each one needs a live daemon, a
+/// keyboard and Notepad, so no agent runs it and it is never counted as a
+/// pass; the body only loads the check's config through the real loader, so
+/// that the config a human is told to use is one the loader accepts.
+#[cfg(test)]
+mod manual_checks {
+    use crate::config::from_ron_str;
+
+    /// The config of M1 and M3.
+    const SCROLLLOCK_CTRL_S: &str = r#"( bindings: [ (sequence: (steps: ["ScrollLock", "Ctrl+S"]), action: SwitchLanguage) ] )"#;
+
+    /// The config of M2.
+    const SCROLLLOCK_TWICE: &str = r#"( bindings: [ (sequence: (steps: ["ScrollLock", "ScrollLock"]), action: SwitchLanguage) ] )"#;
+
+    /// Loads `ron` and checks that the loader accepts it as one binding.
+    fn loads(ron: &str) {
+        let bindings = from_ron_str(ron).expect("the loader accepts the config of a manual check");
+        assert_eq!(bindings.len(), 1, "the config holds one binding");
+    }
+
+    #[test]
+    #[ignore = "manual: in Notepad, ScrollLock then Ctrl+S within 500 ms switches the layout, opens no Save dialog, and typing a gives a"]
+    fn m1_scrolllock_then_ctrl_s_switches_the_layout() {
+        loads(SCROLLLOCK_CTRL_S);
+    }
+
+    #[test]
+    #[ignore = "manual: holding ScrollLock and typing x types x and fires nothing"]
+    fn m2_holding_scrolllock_and_typing_x_types_x() {
+        loads(SCROLLLOCK_TWICE);
+    }
+
+    #[test]
+    #[ignore = "manual: ScrollLock then Ctrl+Shift+S opens Notepad's Save As dialog"]
+    fn m3_scrolllock_then_ctrl_shift_s_opens_save_as() {
+        loads(SCROLLLOCK_CTRL_S);
+    }
 }

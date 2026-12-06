@@ -12,7 +12,8 @@
 //! its trigger keys (KS-04): a key held from before, such as CapsLock while
 //! the user types, never makes a later key-down fire or arm it. Its
 //! modifiers match exactly by family (owner decision): the families held
-//! must be the ones it names, unless it sets `allow_extra_modifiers`.
+//! must be the ones it names, unless it sets `allow_extra_modifiers`. A
+//! sequence step is decided by the same predicate on its own key.
 //!
 //! An auto-blocker (`block_original_combo`) exists to keep a Windows hotkey
 //! from Windows, so it matches by what Windows would see (KS-05): the key
@@ -64,6 +65,23 @@ pub(super) fn is_trigger_key(combo: &KeyCombination, pressed: VIRTUAL_KEY) -> bo
         .keys
         .iter()
         .any(|key| key.accepts(pressed) && (key.modifier().is_none() || combo.is_modifier_only()))
+}
+
+/// Whether the key-down of `vk` belongs to a chord with `keys`: one of them
+/// accepts it, sided as the key specs are. A chord key is pressed, not held
+/// as a combination, so nothing else is compared.
+pub(super) fn chord_contains(keys: &[KeySpec], vk: VIRTUAL_KEY) -> bool {
+    keys.iter().any(|key| key.accepts(vk))
+}
+
+/// Whether `vk` is a modifier code that one of `combo`'s keys accepts.
+/// Sided, as the key specs are: `"LCtrl+S"` does not name `RCtrl`, and
+/// `"Ctrl+S"` names either.
+pub(super) fn names_modifier(combo: &KeyCombination, vk: VIRTUAL_KEY) -> bool {
+    combo
+        .keys
+        .iter()
+        .any(|key| key.modifier().is_some() && key.accepts(vk))
 }
 
 /// Whether the key-down of `pressed`, with `held` the keys held after it,

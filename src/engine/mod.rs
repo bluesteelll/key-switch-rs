@@ -199,9 +199,10 @@
 //!      suppression. A `MaskOnly` blocker (experimental) lets the key-down
 //!      through and, on a first key-down, asks for the menu mask key on
 //!      this event and on the next key event, whatever its key.
-//!    - `Sequence` and `Chord` check their `when:` first and ignore
-//!      repeats; any key-down that starts, advances or completes one is
-//!      suppressed, whichever `Combo` binding wins it.
+//!    - `Sequence` and `Chord` ignore repeats and ask their `when:` only
+//!      once the key-down can change their shape, and before it does; any
+//!      key-down that starts, advances or completes one is suppressed,
+//!      whichever `Combo` binding wins it.
 //! 5. A first key-down is suppressed if anything asked for it, and the key
 //!    is then marked blocked; a first key-down that passes is marked
 //!    passed. An auto-repeat continues its key-down (KS-06): it is
@@ -212,9 +213,7 @@
 //!    for it, and the key is then marked as a swallowed repeat, whose key-up
 //!    is suppressed unless Windows has the key down (roadmap item 2.5);
 //!    once one passes, the key is marked passed. Actions still fire
-//!    on repeats as rule 4 says. A completed chord or sequence marks the
-//!    keys whose key-ups it swallows as blocked, but only keys still held
-//!    whose key-down did not pass (KS-30, KS-32).
+//!    on repeats as rule 4 says.
 //!
 //! On a key-up the key is released and its press resolves. A Hold whose
 //! deadline has passed resolves it: the press is left to the Hold's timer,
@@ -243,10 +242,6 @@
 //! between. An Alt or Win whose key-down was swallowed, this event's
 //! included, does not count. A `MaskOnly` auto-blocker also asks for the
 //! mask on events that pass (rule 4). A timer never asks for the mask.
-//!
-//! The known defects of these rules are listed in the audit and are fixed in
-//! later roadmap items, each with a scenario test: the sequence matching
-//! rules (KS-15, KS-16).
 
 #![forbid(unsafe_code)]
 
@@ -354,6 +349,8 @@ struct Ids {
     generation: u32,
     /// The `seq` of the latest arming, wrapping; never reset.
     last_seq: u64,
+    /// The number of the latest key-down, wrapping; never reset.
+    last_event: u64,
 }
 
 impl Ids {
@@ -361,6 +358,12 @@ impl Ids {
     fn next_seq(&mut self) -> u64 {
         self.last_seq = self.last_seq.wrapping_add(1);
         self.last_seq
+    }
+
+    /// A number no earlier key-down has.
+    fn next_event(&mut self) -> u64 {
+        self.last_event = self.last_event.wrapping_add(1);
+        self.last_event
     }
 
     /// The timer for the entry armed in `slot` as `seq`, due at `due`.
@@ -374,6 +377,17 @@ impl Ids {
             due,
         }
     }
+}
+
+/// The key-down a shape module is asked about: the code of the event, the
+/// engine's clock at it and the engine's number of the key-down.
+#[derive(Clone, Copy, Debug)]
+struct KeyDown {
+    vk: VIRTUAL_KEY,
+    now: Instant,
+    /// The engine's number of this key-down, which tells a shape module
+    /// whether it has already been fed by it.
+    event: u64,
 }
 
 /// A timer the caller must start: call [`Engine::on_timer`] with `token`
@@ -781,6 +795,15 @@ impl Engine {
         let now = env.now();
         let was_repeat = self.keys.press(vk);
         let foreground = EnvForeground(env);
+        let key_down = KeyDown {
+            vk,
+            now,
+            event: self.ids.next_event(),
+        };
+        // One key-down feeds one shape once (known issue 19): what it
+        // completes is forgotten at the next one.
+        self.sequences.begin_key_down();
+        self.chords.begin_key_down();
 
         // One `keys` binding, or its gesture group, acts on this key-down;
         // the others neither fire, arm nor ask for suppression (roadmap item
@@ -870,62 +893,68 @@ impl Engine {
                     }
                 }
                 BindingKind::Sequence { steps, max_gap } => {
-                    // The condition is checked before the feed, which
-                    // changes the sequence's state.
-                    if was_repeat || !binding.condition.evaluate(&foreground) {
+                    // The condition is asked only once this key-down can
+                    // change the shape, and before the feed, which changes
+                    // the sequence's state.
+                    if was_repeat || !self.sequences.would_consult(&key_down, steps) {
                         continue;
                     }
+                    if !binding.condition.evaluate(&foreground) {
+                        continue;
+                    }
+                    // One number per consulted arm, as before: the shape
+                    // module reports which entry it armed and the engine
+                    // stores the number there.
                     let seq = self.ids.next_seq();
                     match self.sequences.on_key_down(
+                        &key_down,
                         &self.keys,
                         &binding.action,
                         steps,
                         *max_gap,
-                        now,
-                        seq,
+                        binding.allow_extra_modifiers,
                     ) {
                         SequenceOutcome::NotMatching => {}
-                        SequenceOutcome::Advanced { due } => {
+                        SequenceOutcome::Waiting => {}
+                        SequenceOutcome::Advanced { due, entry } => {
+                            self.sequences.set_token(entry, seq);
                             decision.suppress = true;
                             decision
                                 .timers
                                 .push(self.ids.request(TimerSlot::Sequence, seq, due));
                         }
-                        SequenceOutcome::Completed {
-                            action,
-                            last_step_keys,
-                        } => {
+                        SequenceOutcome::Completed { action } => {
                             decision.suppress = true;
                             decision.fire.push(action);
-                            for key in last_step_keys {
-                                self.keys.mark_completed(key);
-                            }
                         }
                     }
                 }
                 BindingKind::Chord { keys, window } => {
-                    if was_repeat || !binding.condition.evaluate(&foreground) {
+                    // The condition is asked only for a key-down of one of
+                    // the chord's keys, and before the feed.
+                    if was_repeat || !matching::chord_contains(keys, key_down.vk) {
+                        continue;
+                    }
+                    if !binding.condition.evaluate(&foreground) {
                         continue;
                     }
                     let seq = self.ids.next_seq();
                     match self
                         .chords
-                        .on_key_down(vk, &binding.action, keys, *window, now, seq)
+                        .on_key_down(&key_down, &binding.action, keys, *window)
                     {
                         ChordOutcome::NotInChord => {}
                         ChordOutcome::Pending => decision.suppress = true,
-                        ChordOutcome::Started { due } => {
+                        ChordOutcome::Started { due, entry } => {
+                            self.chords.set_token(entry, seq);
                             decision.suppress = true;
                             decision
                                 .timers
                                 .push(self.ids.request(TimerSlot::Chord, seq, due));
                         }
-                        ChordOutcome::Completed { action, keys } => {
+                        ChordOutcome::Completed { action } => {
                             decision.suppress = true;
                             decision.fire.push(action);
-                            for key in keys {
-                                self.keys.mark_completed(key);
-                            }
                         }
                     }
                 }
@@ -1107,6 +1136,30 @@ mod tests {
         );
         assert_eq!(decision.fire, vec![BindAction::ToggleCapsLock]);
         assert!(decision.suppress, "F14's binding swallows its key-down");
+    }
+
+    #[test]
+    fn a_sequence_and_a_chord_ask_nothing_of_the_foreground_for_an_unrelated_key() {
+        // Roadmap item 3.2: a key-down that cannot change a sequence or a
+        // chord must not ask its `when:`, because a title condition reads the
+        // foreground window's title on the hook thread (KS-08).
+        let mut bindings = crate::config::from_ron_str(
+            r#"( bindings: [
+                (sequence: (steps: ["F13", "F14"], max_gap_ms: 500), action: SwitchLanguage, when: TitleContains("no-such-title")),
+                (chord: (keys: ["F13", "F14"], window_ms: 50), action: ToggleCapsLock, when: TitleContains("no-such-title")),
+            ] )"#,
+        )
+        .expect("config parses");
+        sort_by_specificity(&mut bindings);
+        let mut engine = Engine::new();
+
+        let decision = engine.on_key(
+            KeyEvent::down(VK_A),
+            &bindings,
+            &ForegroundForbiddenEnv(Instant::now()),
+        );
+        assert!(decision.fire.is_empty(), "an unrelated key fires nothing");
+        assert!(!decision.suppress, "and passes");
     }
 
     #[test]
