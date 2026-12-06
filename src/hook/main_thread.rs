@@ -861,7 +861,9 @@ impl MainThread {
                 busy = true;
             }
             while let Some(decision) = with_main(take_due_timer).flatten() {
-                carry_out(hook, decision);
+                // Not a hook callback: the main thread's timer drain is not
+                // counted in the over-budget counters.
+                let _ = carry_out(hook, decision);
                 busy = true;
             }
             if !busy {
