@@ -12,7 +12,8 @@
 //! its trigger keys (KS-04): a key held from before, such as CapsLock while
 //! the user types, never makes a later key-down fire or arm it. Its
 //! modifiers match exactly by family (owner decision): the families held
-//! must be the ones it names, unless it sets `allow_extra_modifiers`.
+//! must be the ones it names, unless it sets `allow_extra_modifiers`. A
+//! sequence step is decided by the same predicate on its own key.
 //!
 //! An auto-blocker (`block_original_combo`) exists to keep a Windows hotkey
 //! from Windows, so it matches by what Windows would see (KS-05): the key

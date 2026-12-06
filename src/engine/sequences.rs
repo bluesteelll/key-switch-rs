@@ -4,9 +4,11 @@
 //!
 //! The engine feeds every non-repeat key-down to [`Sequences::on_key_down`]
 //! once per Sequence binding, together with the held keys. A step matches
-//! only on a key-down of one of its own trigger keys, and only when all of
-//! its keys are held, each on its side (`"Shift"` either Shift key,
-//! `"LShift"` the left one). A pending sequence is identified by its
+//! like a `keys` binding on its own key: only on a key-down of one of its
+//! own trigger keys, only when all of its keys are held, each on its side
+//! (`"Shift"` either Shift key, `"LShift"` the left one), and only with
+//! exactly its own modifier families held, unless the binding sets
+//! `allow_extra_modifiers`. A pending sequence is identified by its
 //! steps, so bindings with the same steps but different actions share one
 //! slot (the action of the binding that started it fires).
 //!
@@ -26,7 +28,7 @@
 use std::time::{Duration, Instant};
 
 use super::KeyDown;
-use super::matching::{HeldKeys, is_trigger_key, keys_down, names_modifier};
+use super::matching::{HeldKeys, combo_matches, names_modifier};
 // The engine's eleven modifier codes (`engine::modifiers`), not the
 // four families of `data::key_spec::ModifierSet`.
 use super::modifiers::ModifierSet;
@@ -78,7 +80,8 @@ impl Sequences {
     }
 
     /// Feeds one key-down to one Sequence binding. `held` are the keys held
-    /// after the key-down.
+    /// after the key-down. A step matches like a `keys` binding on its own
+    /// key, with `allow_extra_modifiers` relaxing the exact-modifier rule.
     pub(super) fn on_key_down<H: HeldKeys + ?Sized>(
         &mut self,
         key_down: &KeyDown,
@@ -86,6 +89,7 @@ impl Sequences {
         action: &BindAction,
         steps: &[KeyCombination],
         max_gap: Duration,
+        allow_extra_modifiers: bool,
     ) -> SequenceOutcome {
         if steps.is_empty() {
             return SequenceOutcome::NotMatching;
@@ -99,8 +103,7 @@ impl Sequences {
         if let Some(index) = self.pending.iter().position(|p| p.steps == steps) {
             let next_step = self.pending[index].next_step;
             if next_step < steps.len()
-                && is_trigger_key(&steps[next_step], key_down.vk)
-                && keys_down(&steps[next_step], held)
+                && combo_matches(&steps[next_step], key_down.vk, held, allow_extra_modifiers)
             {
                 let entry = &mut self.pending[index];
                 entry.next_step += 1;
@@ -123,7 +126,7 @@ impl Sequences {
             // deadline does not move.
             if next_step < steps.len()
                 && ModifierSet::ALL.contains(key_down.vk)
-                && names_modifier(&steps[next_step], key_down.vk)
+                && (names_modifier(&steps[next_step], key_down.vk) || allow_extra_modifiers)
             {
                 return SequenceOutcome::Waiting;
             }
@@ -133,7 +136,7 @@ impl Sequences {
         }
 
         // Fresh start: does this key-down match step 0?
-        if is_trigger_key(&steps[0], key_down.vk) && keys_down(&steps[0], held) {
+        if combo_matches(&steps[0], key_down.vk, held, allow_extra_modifiers) {
             // Length-1 sequence (degenerate; the loader requires at least 2
             // steps): fire immediately rather than leave a useless entry.
             if steps.len() == 1 {
@@ -239,6 +242,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert!(matches!(outcome, SequenceOutcome::Advanced { .. }));
     }
@@ -254,6 +258,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         // The key was released between presses; the second key-down holds
         // [G] again.
@@ -263,6 +268,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(
             outcome,
@@ -284,6 +290,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_F14, t0 + GAP),
@@ -291,6 +298,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -306,6 +314,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         state.on_key_down(
             &down(VK_F14, t0 + ms(400)),
@@ -313,6 +322,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_F15, t0 + ms(800)),
@@ -320,6 +330,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
     }
@@ -335,6 +346,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         // Wrong key: expecting H, got A.
         let outcome = state.on_key_down(
@@ -343,6 +355,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         // No match against this sequence; pending dropped.
         assert_eq!(outcome, SequenceOutcome::NotMatching);
@@ -352,6 +365,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -370,6 +384,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert!(matches!(first, SequenceOutcome::Advanced { .. }));
 
@@ -379,6 +394,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         match second {
             SequenceOutcome::Completed { last_step_keys, .. } => {
@@ -402,6 +418,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_F14, t0),
@@ -409,6 +426,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
 
@@ -419,6 +437,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_F14, t0),
@@ -426,6 +445,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(
             outcome,
@@ -450,6 +470,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_A, t0 + ms(100)),
@@ -457,6 +478,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -474,6 +496,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         let outcome = state.on_key_down(
             &down(VK_A, t0 + ms(100)),
@@ -481,6 +504,7 @@ mod tests {
             &BindAction::DoNothing,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }
@@ -498,6 +522,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         let entry = match first {
             SequenceOutcome::Advanced { entry, .. } => entry,
@@ -512,6 +537,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         assert!(
             matches!(outcome, SequenceOutcome::Waiting),
@@ -528,6 +554,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
     }
@@ -545,6 +572,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         let entry = match first {
             SequenceOutcome::Advanced { entry, .. } => entry,
@@ -558,6 +586,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         assert!(
             matches!(outcome, SequenceOutcome::Waiting),
@@ -574,6 +603,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         assert!(matches!(outcome, SequenceOutcome::Completed { .. }));
     }
@@ -591,6 +621,7 @@ mod tests {
             &BindAction::SwitchLanguage,
             &steps,
             GAP,
+            false,
         );
         assert_eq!(outcome, SequenceOutcome::NotMatching);
     }

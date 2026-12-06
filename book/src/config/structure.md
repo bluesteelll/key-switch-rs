@@ -148,7 +148,7 @@ Each element of `bindings` is a struct `( … )` (`RawBinding`, [src/config/sche
 | `when` | a `RawCondition` variant: `Always`, `TitleContains("…")`, `TitleEquals("…")`, `AppEquals("x.exe")`, `Not(…)`, `And([…])`, `Or([…])` | `Always` | Condition on the active window ([§12](triggers-conditions.md#s12)). If the condition is false, the binding is skipped entirely: it does not fire and suppresses nothing |
 | `block_default` | `true` / `false` (`Some(..)` and `None` too, [§3.6](ron-syntax.md#s3-6)) | `true`; `false` for a `Tap`, `Hold` or `DoubleTap` binding whose combination is made only of modifiers (`"LShift"`, `"Ctrl+Shift"`, `"Win"`) | Whether to hide the pressed key from the OS: its press, its auto-repeats and its release. Honoured for `keys` with every trigger, for `Tap`, `Hold` and `DoubleTap` since `feat/deferred-block-default`; a gesture is detected either way. `sequence` and `chord` ignore it and always hide their keys ([§10](kinds.md#s10)) |
 | `block_original_combo` | `true` / `false` / `MaskOnly` | `false` | Add an auto-blocker for the system hotkey that does the same thing as `action` ([§15](matching.md#s15)): `true` swallows the hotkey pressed on its own, `MaskOnly` (experimental) lets it through with the menu mask key ([§15.5](matching.md#s15-5)). The blocker acts only where this binding's `when` holds. Works only for `SwitchLanguage` and `SwitchLanguageBackward`; for other actions the flag is silently ignored |
-| `allow_extra_modifiers` | `true` / `false` | `false` | `keys` only: also fire while modifiers the binding does not name are held ([§7](kinds.md#s7)). `true` on a `sequence` or `chord` is a load error |
+| `allow_extra_modifiers` | `true` / `false` | `false` | `keys` and `sequence`: also fire while modifiers the binding does not name are held; a sequence step matches like a `keys` binding on its own key ([§7](kinds.md#s7), [§8.2](kinds.md#s8-2)). `true` on a `chord` is a load error |
 | `repeat` | `true` / `false` | `true` for `PressKey`, `Media(VolumeUp)` and `Media(VolumeDown)`; `false` for every other action | `keys` with `trigger: Immediate` only: fire again on every auto-repeat while the key is held ([§11.3](triggers-conditions.md#s11-3)). With `false` the action fires once per press; the repeats and the release are still hidden when the press was. `true` on a `Tap`, `Hold` or `DoubleTap` trigger, a `sequence` or a `chord` is a load error; `false` is accepted there. The startup list marks a value that differs from the default with `[repeat]` or `[no repeat]` |
 
 Example with all fields:
@@ -182,7 +182,7 @@ The chosen kind determines which other fields have an effect:
 | `block_default` | honoured with every trigger | ignored: the keys are always hidden | ignored: the keys are always hidden |
 | `block_original_combo` | works | works (the auto-blocker is still a combo) | works |
 | `when` | works | works | works |
-| `allow_extra_modifiers` | works | `true` is an error | `true` is an error |
+| `allow_extra_modifiers` | works | works: every step matches like a `keys` binding | `true` is an error |
 | `repeat` | honoured with `Immediate`; `true` is an error with `Tap`/`Hold`/`DoubleTap` | `true` is an error | `true` is an error |
 
 <a id="s5-3"></a>

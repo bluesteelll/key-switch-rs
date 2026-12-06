@@ -890,6 +890,7 @@ impl Engine {
                         &binding.action,
                         steps,
                         *max_gap,
+                        binding.allow_extra_modifiers,
                     ) {
                         SequenceOutcome::NotMatching => {}
                         SequenceOutcome::Waiting => {}

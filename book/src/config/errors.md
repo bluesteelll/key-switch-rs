@@ -168,7 +168,7 @@ config has <K> invalid binding(s):
 | 14 | `Sequence([...])`: a `Combo` step is a valid combo | `step #0: Combo "": combo is empty`, `step #0: Combo "Ctrl+": empty segment in combo "Ctrl+" (stray '+'?)`, `step #2: Combo "Ctrl+Foo": unknown key "Foo" in combo "Ctrl+Foo"` |
 | 15 | A `Tap`, `Hold` or `DoubleTap` term is 1 to 10000 | `Tap(0) is out of range: timings are 1 to 10000 ms` |
 | 16 | A deferred trigger only together with `keys` | ``Sequence/Chord cannot use a deferred trigger (Tap(200)); only `Immediate` (the default) is valid for these kinds`` |
-| 17 | `allow_extra_modifiers: true` only together with `keys` | `` `allow_extra_modifiers` applies only to `keys` bindings `` |
+| 17 | `allow_extra_modifiers: true` not together with `chord` | `` `allow_extra_modifiers` applies only to `keys` and `sequence` bindings `` |
 | 18 | `repeat: true` only together with `keys` and `Immediate` | `` `repeat: true` applies only to `keys` bindings with the `Immediate` trigger `` |
 | 19 | `Text("...")` as an action has a non-empty text (the macro step `Text("")` loads and does nothing) | `Text: empty` |
 | 20 | `Paste(...)`, the action and the step, has a non-empty text | `Paste: empty`, `step #1: Paste: empty` |

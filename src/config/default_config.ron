@@ -17,7 +17,8 @@
 // Every binding specifies exactly one of:
 //
 //   keys:     "<combo>"               — classic press-this-combination
-//   sequence: (steps: [...], ...)     — Vim/Emacs-style ordered sequence
+//   sequence: (steps: [...], ...)     — Vim/Emacs-style ordered sequence;
+//                                       each step matches like `keys`
 //   chord:    (keys: [...], ...)      — simultaneous chord (F13+F14 together)
 //
 // max_gap_ms (default 500) and window_ms (default 50) are 1 to 10000 ms.
@@ -35,6 +36,10 @@
 // CAVEAT — Sequence/Chord eat their trigger keys: if a sequence fails to
 // complete (timeout or wrong next key) the suppressed key-downs are lost,
 // not replayed. Bind sequences/chords to keys you don't use in normal typing.
+//
+// A sequence step matches like a keys binding on its own key: its keys must
+// be held and the modifiers held must be exactly its own, unless the binding
+// sets allow_extra_modifiers: true. A chord ignores the modifiers held.
 //
 // ---- combo syntax (the `keys` field) ----
 //
@@ -215,9 +220,10 @@
 //                         holds; with several bindings asking for it, where
 //                         any of their when: holds.
 // allow_extra_modifiers: true (default false)
-//                       - keys bindings only: also fire while modifiers
-//                         the binding does not name are held. A load
-//                         error on sequence and chord bindings.
+//                       - keys and sequence bindings: also fire while
+//                         modifiers the binding does not name are held. A
+//                         sequence step matches like a keys binding on its
+//                         own key. A load error on chord bindings.
 // repeat: true | false  (default true for PressKey, Media(VolumeUp) and
 //                        Media(VolumeDown), false for every other action)
 //                       - keys bindings with the Immediate trigger: also fire
@@ -352,6 +358,9 @@
         // // Sequence (Vim-style): F13, then F13 again within 500ms → fire.
         // // F13 is used here intentionally — don't use letters from normal
         // // typing, or your text will be eaten while sequences match.
+        // // A step with a modifier, e.g. ["F13", "Ctrl+S"], matches only with
+        // // exactly that modifier held; add allow_extra_modifiers: true to
+        // // let other modifiers in.
         // (
         //     sequence: (steps: ["F13", "F13"], max_gap_ms: 500),
         //     action: PressKey("Home"),

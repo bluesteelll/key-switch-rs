@@ -493,12 +493,12 @@ fn raw_binding_to_binding(raw: &RawBinding, index: usize) -> Result<Binding, Str
         ));
     }
 
-    // Sequence steps and chords have no exact-modifier rule to relax yet
-    // (roadmap 3.2); an accepted but ignored flag would change meaning
-    // silently once they get one.
-    if !matches!(kind, BindingKind::Combo(_)) && raw.allow_extra_modifiers {
+    // A step is a combination, so the relaxation belongs to it. A chord
+    // compares the keys pressed and reads no modifier family, so the flag
+    // would be a silent no-op there.
+    if matches!(kind, BindingKind::Chord { .. }) && raw.allow_extra_modifiers {
         return Err(format!(
-            "{}: `allow_extra_modifiers` applies only to `keys` bindings",
+            "{}: `allow_extra_modifiers` applies only to `keys` and `sequence` bindings",
             err_prefix
         ));
     }

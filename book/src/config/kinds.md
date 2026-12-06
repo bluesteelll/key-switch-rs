@@ -25,7 +25,7 @@ What follows from these rules:
 - With the bindings `"Ctrl+A"` and `"A"`, pressing Ctrl+A matches only `"Ctrl+A"`, and pressing A alone matches only `"A"`.
 - Matching is checked on every key-down, auto-repeats included ([src/engine/mod.rs:765-959](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/mod.rs#L765-L959)); an `Immediate` binding fires on an auto-repeat only with `repeat` ([§11.3](triggers-conditions.md#s11-3)). Releasing keys does not fire a binding (except `Tap`, [§11](triggers-conditions.md#s11)).
 - Only the trigger key's event is suppressed. The OS has already received the modifiers pressed before it ([§10](#s10)).
-- `allow_extra_modifiers` is a load error on `sequence` and `chord` bindings: ``binding #0 [Chord[F13+F14]]: `allow_extra_modifiers` applies only to `keys` bindings``.
+- `allow_extra_modifiers` works on `keys` and `sequence` bindings and is a load error on `chord` bindings: ``binding #0 [Chord[F13+F14]]: `allow_extra_modifiers` applies only to `keys` and `sequence` bindings``.
 
 > [!NOTE]
 > Until `1dfd80a` a combination matched any superset of the keys held, with no trigger-key rule ([KS-04](../audit.md#ks-04)): holding CapsLock and typing re-fired the binding and swallowed the typed keys. Exact modifier matching is an owner decision that came with the same change. A config written for the old behaviour may need `allow_extra_modifiers: true` on bindings that should fire with other modifiers held.
@@ -62,7 +62,8 @@ A sequence fires when its steps are pressed one after another, leader-key style 
 - an unknown field such as `max_gap: 300`: ``Unexpected field named `max_gap` in `SequenceSpec`, expected either `steps` or `max_gap_ms` instead``;
 - `sequence` is written as a list instead of a struct (`sequence: ["F13", "F14"]`): ``Expected opening `(` for struct `SequenceSpec` ``;
 - a string instead of a list (`steps: "F13 F14"`) or a tuple: ``Expected opening `[` ``; unquoted names (`steps: [F13, F14]`): `Expected string`;
-- a `trigger` other than `Immediate`, `allow_extra_modifiers: true` or `repeat: true`: an error ([§11.2](triggers-conditions.md#s11-2), [§7](#s7), [§11.3](triggers-conditions.md#s11-3));
+- a `trigger` other than `Immediate` or `repeat: true`: an error ([§11.2](triggers-conditions.md#s11-2), [§7](#s7), [§11.3](triggers-conditions.md#s11-3));
+- `allow_extra_modifiers: true` is accepted on `sequence`: it relaxes the exact-modifier rule of every step ([§8.2](#s8-2) item 2). It is an error on `chord` ([§9.1](#s9-1));
 - repeated keys within a step collapse (`"Ctrl+Ctrl+F14"` equals `Ctrl+F14`). Identical consecutive steps are allowed: `["F13", "F13", "F14"]`.
 
 <a id="s8-2"></a>
@@ -71,7 +72,7 @@ A sequence fires when its steps are pressed one after another, leader-key style 
 [src/engine/sequences.rs:63-148](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/sequences.rs#L63-L148), called from [src/engine/mod.rs:857-890](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/mod.rs#L857-L890):
 
 1. Only key-downs that are not auto-repeats count. Key releases do not change the state.
-2. A step counts only on a key-down of **one of its own trigger keys** ([§7](#s7) rule 1), and only when all keys of the step are held, each on its side (`"Shift"` either Shift key, `"LShift"` the left one, [§6.7](keys.md#s6-7)). A key pressed while a step's keys are held does not count for that step: with `["F13","F13"]` and F13 held, pressing `A` neither completes the sequence nor re-arms it, and `A` passes. Extra modifiers still do not matter (see the defects in [§8.4](#s8-4)).
+2. A step counts only on a key-down of **one of its own trigger keys** ([§7](#s7) rule 1), and only when all keys of the step are held, each on its side (`"Shift"` either Shift key, `"LShift"` the left one, [§6.7](keys.md#s6-7)), and the modifiers held are exactly the step's own ([§7](#s7) rule 3), unless the binding sets `allow_extra_modifiers: true`. A key pressed while a step's keys are held does not count for that step: with `["F13","F13"]` and F13 held, pressing `A` neither completes the sequence nor re-arms it, and `A` passes. A step with an unnamed modifier held does not match, and its key-down passes: for `["F13","Ctrl+S"]`, Ctrl+Shift+S after F13 does not complete the sequence.
 3. If nothing is pending yet and the key-down satisfies step 0, an entry "waiting for step 1" is created and the key-down is suppressed.
 4. If an entry is pending and the key-down satisfies the next step, the sequence advances and the key-down is suppressed. The next step must arrive **strictly less** than `max_gap_ms` after the previous advancing key-down: the deadline is extended at every step ([src/engine/sequences.rs:91-94](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/sequences.rs#L91-L94)). There is no overall limit for the whole sequence.
 5. On the last step the key-down is suppressed and the action fires on the hook thread: a fast action runs there, and `Launch`, `OpenUrl`, `Text`, `Paste` and `Sequence` are queued for the action executor ([§13.1](actions.md#s13-1)). The key-ups of the last step's non-modifier keys are suppressed too, but only for keys still held whose key-down did not reach Windows ([src/engine/sequences.rs:150-170](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/sequences.rs#L150-L170), [src/engine/keys.rs:250-261](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/keys.rs#L250-L261)).

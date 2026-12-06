@@ -1411,15 +1411,18 @@ fn sided_shift_in_a_chord_is_only_its_side() {
 
 #[test]
 fn sided_shift_in_a_sequence_step_matches_only_its_side() {
+    // The modifier is pressed after step 0: step 0 matches with nothing
+    // else held, and the entry then waits for the modifier the next step
+    // names (KS-16).
     let config =
         r#"( bindings: [ (sequence: (steps: ["F13", "LShift+F14"]), action: SwitchLanguage) ] )"#;
     Scenario::from_ron(config)
-        .down("LShift")
-        .expect_passed()
         .down("F13")
         .expect_suppressed()
         .up("F13")
         .expect_suppressed()
+        .down("LShift")
+        .expect_passed()
         .down("F14")
         .expect_suppressed()
         .expect_fired(&[BindAction::SwitchLanguage])
@@ -1428,31 +1431,38 @@ fn sided_shift_in_a_sequence_step_matches_only_its_side() {
         .up("LShift")
         .expect_passed();
 
+    // The other side of the family: the wait does not cover it, so the
+    // entry breaks, and the step does not match with RShift held.
     Scenario::from_ron(config)
-        .down("RShift")
-        .expect_passed()
         .down("F13")
         .expect_suppressed()
         .up("F13")
         .expect_suppressed()
+        .down("RShift")
+        .expect_passed()
         .down("F14")
         .expect_passed()
         .expect_nothing_fired()
+        .up("F14")
+        .expect_passed()
+        .up("RShift")
+        .expect_passed()
         .expect_total_fired(&[]);
 }
 
 #[test]
 fn win_in_the_last_sequence_step_does_not_swallow_its_key_up() {
-    // Win's key-down reached the OS, so its key-up must too.
+    // Win is pressed after step 0, so the entry waits for it (KS-16), and
+    // since Win's key-down reached the OS, its key-up must too.
     Scenario::from_ron(
         r#"( bindings: [ (sequence: (steps: ["F13", "Win+F14"]), action: SwitchLanguage) ] )"#,
     )
-    .down("Win")
-    .expect_passed()
     .down("F13")
     .expect_suppressed()
     .up("F13")
     .expect_suppressed()
+    .down("Win")
+    .expect_passed()
     .down("F14")
     .expect_suppressed()
     .expect_fired(&[BindAction::SwitchLanguage])

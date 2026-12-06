@@ -358,6 +358,23 @@ minor version; such entries sit under **Changed** and start with
 
 ### Changed
 
+- **Breaking:** sequence steps match modifiers exactly, and
+  `allow_extra_modifiers: true` is accepted on `sequence` bindings (owner
+  decision, roadmap item 3.2). A step now matches like a `keys` binding on
+  its own key: its keys must be held and the modifiers held (Shift, Ctrl,
+  Alt, Win; either key of a pair counts) must be exactly the step's own. A
+  config whose step relied on matching with an unnamed modifier held changes
+  behaviour: the step no longer matches, its key-down passes and the action
+  does not fire. `allow_extra_modifiers: true` on the binding restores it;
+  on `chord` the flag stays a load error, with the message
+  `` `allow_extra_modifiers` applies only to `keys` and `sequence` bindings ``.
+  A chord keeps matching whatever modifiers are held. Tests:
+  `engine::sequences::tests::a_step_does_not_match_with_an_unnamed_modifier_held`,
+  `engine::scenarios::an_unnamed_modifier_held_before_step_0_stops_the_sequence`,
+  `engine::scenarios::allow_extra_modifiers_lets_a_later_step_match`,
+  `engine::scenarios::sided_shift_in_a_sequence_step_matches_only_its_side`,
+  `engine::scenarios::win_in_the_last_sequence_step_does_not_swallow_its_key_up`,
+  `config::loader::tests::allow_extra_modifiers_is_only_for_keys_and_sequence_bindings`.
 - The counters line of `daemon.log` carries two more fields,
   `callback_over_budget` and `callback_over_budget_with_action` (roadmap
   item 3.5), and is written at `[INFO]` when one of them is the only count

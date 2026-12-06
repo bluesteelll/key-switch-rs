@@ -112,9 +112,9 @@ pub struct Binding {
     /// triggers paired with `Sequence`/`Chord` (which have their own
     /// temporal semantics).
     pub trigger: Trigger,
-    /// Lets a `Combo` binding fire while modifiers it does not name are held
-    /// too. `false` (the default) requires the held modifier families to be
-    /// exactly the combo's own. The loader rejects `true` on `Sequence` and
+    /// Lets a `Combo` or `Sequence` binding fire while modifiers it does not
+    /// name are held too. `false` (the default) requires the held modifier
+    /// families to be exactly the combo's own. The loader rejects `true` on
     /// `Chord`. Auto-blockers ignore it: they match only their hotkey on its
     /// own.
     pub allow_extra_modifiers: bool,
