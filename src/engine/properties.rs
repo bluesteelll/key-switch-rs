@@ -96,6 +96,8 @@ impl SplitMix64 {
 }
 
 const SEEDS: u64 = 64;
+/// The seeds of the two press-symmetry properties (Strict and FocusWhole).
+const SYMMETRY_SEEDS: u64 = 64; // C6: today's value; C7 raises it
 const STEPS: usize = 250;
 
 const KEYS: [&str; 13] = [
@@ -422,9 +424,17 @@ fn run(index: usize, config: &Config, seed: u64, mode: Mode, repeat_check: bool)
     scenario.advance_ms(2000).expect_nothing_stuck();
 }
 
+/// How many seeds a property runs.
+fn seeds_of(mode: Mode) -> u64 {
+    match mode {
+        Mode::Strict | Mode::FocusWhole => SYMMETRY_SEEDS,
+        _ => SEEDS,
+    }
+}
+
 fn run_all(mode: Mode, repeat_check: bool) {
     for (index, config) in CONFIGS.iter().enumerate() {
-        for seed in 0..SEEDS {
+        for seed in 0..seeds_of(mode) {
             run(index, config, seed, mode, repeat_check);
         }
     }
@@ -466,4 +476,14 @@ fn no_key_sticks_and_no_key_up_reaches_windows_alone_when_hidden_modifier_events
     // a hidden event, the engine's modifier flags can be stale, and no key
     // is left down in Windows nor gets a key-up there without its key-down.
     run_all(Mode::Unnoticed, false);
+}
+
+#[test]
+fn the_press_symmetry_properties_run_at_least_ten_thousand_scripts() {
+    assert_eq!(seeds_of(Mode::Strict), seeds_of(Mode::FocusWhole));
+    let scripts = 2 * CONFIGS.len() as u64 * seeds_of(Mode::Strict);
+    assert!(
+        scripts >= 10_000,
+        "the press-symmetry properties run {scripts} scripts; roadmap item 3.4 asks for at least 10000"
+    );
 }
