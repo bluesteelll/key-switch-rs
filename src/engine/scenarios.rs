@@ -3973,6 +3973,76 @@ fn chord_completion_keeps_the_key_up_of_a_chord_key_whose_down_passed() {
 }
 
 #[test]
+fn a_completed_chord_leaves_a_key_with_no_record_alone() {
+    // F1 of roadmap item 2.3: a completed chord marked every key of the
+    // chord whose key-down the engine had not passed, so a key the hook
+    // never saw had its auto-repeats and its key-up swallowed. LShift went
+    // down where the hook could not see it; the main thread's read takes it
+    // from Windows, so the engine holds it with no record, and a chord that
+    // completes must leave it alone.
+    Scenario::from_ron(
+        r#"( bindings: [ (chord: (keys: ["Shift", "Space"], window_ms: 2000), action: SwitchLanguage) ] )"#,
+    )
+    .check_nothing_stuck()
+    .down("LShift")
+    .expect_suppressed()
+    .up("LShift")
+    .expect_suppressed()
+    .down_unseen("LShift")
+    .hidden_input_noted()
+    .down("Space")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .repeat("LShift")
+    .expect_passed()
+    .up("LShift")
+    .expect_passed()
+    .up("Space")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::SwitchLanguage]);
+}
+
+#[test]
+fn a_completed_chord_does_not_swallow_the_repeat_of_a_swallowed_repeat() {
+    // The pin of the cut's finding M1: a key whose key-down the hook never
+    // saw and whose auto-repeat a binding swallowed keeps the
+    // `RepeatSuppressed` record. A completed chord must not upgrade it to
+    // `Suppressed`, or the later repeats of that key are swallowed and the
+    // key stops counting for the menu mask.
+    Scenario::from_ron(
+        r#"( bindings: [
+            (chord: (keys: ["Alt", "Space"], window_ms: 2000), action: SwitchLanguage),
+            (keys: "LAlt", action: DoNothing, block_default: true, when: AppEquals("a.exe")),
+        ] )"#,
+    )
+    .foreground("a.exe", "t")
+    .check_nothing_stuck()
+    .down("LAlt")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::DoNothing])
+    .up("LAlt")
+    .expect_suppressed()
+    .down_unseen("LAlt")
+    .hidden_input_noted()
+    .repeat("LAlt")
+    .expect_suppressed()
+    .expect_nothing_fired()
+    .foreground("b.exe", "t")
+    .foreground_changed()
+    .down("Space")
+    .expect_suppressed()
+    .expect_fired(&[BindAction::SwitchLanguage])
+    .expect_masked()
+    .repeat("LAlt")
+    .expect_passed()
+    .up("LAlt")
+    .expect_passed()
+    .up("Space")
+    .expect_suppressed()
+    .expect_total_fired(&[BindAction::DoNothing, BindAction::SwitchLanguage]);
+}
+
+#[test]
 fn modifier_held_before_the_engine_saw_it_keeps_passing_once_a_repeat_passed() {
     // Ctrl, Alt, A and then Shift went down while remapping was off, so
     // Windows has all four down and Shift, pressed last, auto-repeats. The
