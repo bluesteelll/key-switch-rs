@@ -256,6 +256,40 @@ pub(crate) fn doc_code_lines(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
+/// The index of the line that opens the tests module of a source file
+/// (`#[cfg(test)]` followed by `mod tests {`), or the line count.
+pub(crate) fn tests_start(lines: &[&str]) -> usize {
+    lines
+        .windows(2)
+        .position(|pair| pair[0].trim() == "#[cfg(test)]" && pair[1].trim() == "mod tests {")
+        .unwrap_or(lines.len())
+}
+
+/// The numbers (from 1) of the lines of the first function whose line
+/// contains `signature` before the tests module of `text`, from that
+/// line until its braces balance. It reads code, not lines, so a brace in
+/// a string literal or a comment is no brace. Panics if there is none, so
+/// that a renamed function fails a scan loudly instead of passing it.
+pub(crate) fn fn_lines(text: &str, signature: &str) -> RangeInclusive<usize> {
+    let code = code_lines(text);
+    let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+    let mut first = None;
+    let mut depth = 0_i64;
+    for (index, line) in lines[..tests_start(&lines)].iter().enumerate() {
+        if first.is_none() && line.contains(signature) {
+            first = Some(index + 1);
+        }
+        let Some(start) = first else {
+            continue;
+        };
+        depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+        if depth == 0 && line.contains('}') {
+            return start..=index + 1;
+        }
+    }
+    panic!("no complete function `{signature}` before the tests module");
+}
+
 /// The lines of a file before its tests module, the `#[cfg(test)]` line
 /// followed by `mod tests {`: all of them if it has none. They are what the
 /// daemon compiles, the `#[cfg(test)]` items before the module aside.
@@ -279,6 +313,53 @@ mod tests {
             production_lines(&lines[..1]),
             ["fn a() {}"],
             "no tests module"
+        );
+    }
+
+    /// The shared `fn_lines` and `tests_start` of the source scans read
+    /// code, not lines (FU-S1): a brace in a string literal does not open a
+    /// function, a brace in a comment does not close one, and a block
+    /// comment that mentions the tests module is not the tests module.
+    #[test]
+    fn fn_lines_and_production_lines_read_code_not_lines() {
+        let text = [
+            "fn first() {",
+            "    let open = \"{\";",
+            "}",
+            "/*",
+            "#[cfg(test)]",
+            "mod tests {",
+            "*/",
+            "fn second() {",
+            "    // a } in a comment",
+            "    let close = \"}\";",
+            "}",
+            "#[cfg(test)]",
+            "mod tests {",
+            "}",
+        ]
+        .join("\n");
+        let code = code_lines(&text);
+        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+        assert_eq!(
+            tests_start(&lines),
+            11,
+            "a block comment that mentions the tests module is not one"
+        );
+        assert_eq!(
+            production_lines(&lines).len(),
+            11,
+            "the production lines end at the real tests module"
+        );
+        assert_eq!(
+            fn_lines(&text, "fn first("),
+            1..=3,
+            "a brace in a string does not open the function"
+        );
+        assert_eq!(
+            fn_lines(&text, "fn second("),
+            8..=11,
+            "a brace in a comment does not close it"
         );
     }
 

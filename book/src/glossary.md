@@ -3,7 +3,7 @@
 This glossary defines the Windows input, security and project terms that the other chapters use without explanation. Entries are in alphabetical order, and each one says what the term means for key-switch-rs and links to the chapter or issue where it matters.
 
 > [!NOTE]
-> Facts describe commit [`f4c1fb6`](https://github.com/bluesteelll/key-switch-rs/tree/f4c1fb6) (2026-10-20), the merge of roadmap item 2.5, and code links are permalinks to it. Where a language request goes (the entries Foreground window, HKL and keyboard layout, and `WM_INPUTLANGCHANGEREQUEST`) describes [`6d67816`](https://github.com/bluesteelll/key-switch-rs/tree/6d67816) (2026-10-30), the dialog-box fix and the last change of the program's behaviour on `master`; the code links of the last two entries point at it. A few entries name structures of the audit commit `7cb3521` that no longer exist, such as the active-keys table; they say so and point to what replaced them, because the [audit](audit.md) uses those names.
+> Facts describe commit [`6381f59`](https://github.com/bluesteelll/key-switch-rs/tree/6381f59), the input module of roadmap item 3.1 (branch `fix/input-module`), and code links into the files that lane changed are permalinks to it; the others stay at `f4c1fb6` (2026-10-20), the merge of roadmap item 2.5. Where a language request goes (the entries Foreground window, HKL and keyboard layout, and `WM_INPUTLANGCHANGEREQUEST`) describes [`6d67816`](https://github.com/bluesteelll/key-switch-rs/tree/6d67816) (2026-10-30), the dialog-box fix; the code links of the last two entries point at it. A few entries name structures of the audit commit `7cb3521` that no longer exist, such as the active-keys table; they say so and point to what replaced them, because the [audit](audit.md) uses those names.
 
 [A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [V](#v) · [W](#w)
 
@@ -90,7 +90,7 @@ Per-binding flag that says whether the key events that fire or arm a `keys` bind
 
 ### `block_original_combo`
 
-Per-binding flag, `false` by default, that asks the loader to add an [auto-blocker](#auto-blocker) for the OS hotkey of the binding's action: `true` for one that swallows the hotkey, or the experimental [`MaskOnly`](#maskonly) ([src/config/schema.rs:52-56](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/schema.rs#L52-L56)). The shipped default config sets `true` on the `CapsLock` binding ([src/config/default_config.ron:236-246](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/default_config.ron#L236-L246)).
+Per-binding flag, `false` by default, that asks the loader to add an [auto-blocker](#auto-blocker) for the OS hotkey of the binding's action: `true` for one that swallows the hotkey, or the experimental [`MaskOnly`](#maskonly) ([src/config/schema.rs:52-56](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/schema.rs#L52-L56)). The shipped default config sets `true` on the `CapsLock` binding ([src/config/default_config.ron:253-263](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/config/default_config.ron#L253-L263)).
 
 ### Blocked bit
 
@@ -132,7 +132,7 @@ A hidden top-level window that the main thread owns, `ControlWindow`, which rece
 
 ### Counters
 
-Fifteen atomic counts of what the hook path and the helper threads must not log per event, and the longest keyboard callback since the last report ([src/logging/counters.rs:1-70](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/logging/counters.rs#L1-L70)). `menu_mask_short` and `key_press_short` count a `SendInput` that inserted fewer events than asked, `hold_timer_not_started` a Hold whose gesture timer could not be set, so it never fires, `log_lines_dropped` lines lost to a full log queue, `executor_jobs_dropped` and `executor_unavailable` slow actions the [action executor](#action-executor) could not take, `post_message_failed` a failed post, `main_state_refused` a refused re-entry of the [main thread state](#main-thread-state), three counts of the [hook watchdog](#hook-watchdog), `hook_late` a keyboard callback that ended 17 ms or more after its event or ran that long, or a main thread that long away from its messages, which only makes the main thread read the modifiers again, and `paste_dropped` a `Paste` action that the executor dropped because another one waited, and the two counts of the budget of the hot path, `callback_over_budget` a keyboard callback of 100 us or more that ran no action on the hook thread and `callback_over_budget_with_action` one that ran the menu mask key or a fast action (roadmap item 3.5); neither warns, since a count is evidence and not a verdict. While a count is not 0, or a callback took 5 ms or more, the [log writer](#log-file-and-log-writer-thread) reports all of them every 60 s and at exit, in one line that ends with `longest_callback_us`. The line is a `[WARN]`, or an `[INFO]` when only counts that do not warn (`hook_late` and the two over-budget counters) are not 0 and no callback took 5 ms or more (roadmap items 1.7, 2.1, 2.4, 2.5 and 3.5). See [§18.6](config/errors.md#s18-6).
+Fifteen atomic counts of what the hook path and the helper threads must not log per event, and the longest keyboard callback since the last report ([src/logging/counters.rs:1-86](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/logging/counters.rs#L1-L86)). `menu_mask_short` and `key_press_short` count a batch of key records that Windows did not insert whole, the first for a batch that carried the menu mask key and the second for one that carried a key press, each at most once per batch (roadmap item 3.1), `hold_timer_not_started` a Hold whose gesture timer could not be set, so it never fires, `log_lines_dropped` lines lost to a full log queue, `executor_jobs_dropped` and `executor_unavailable` slow actions the [action executor](#action-executor) could not take, `post_message_failed` a failed post, `main_state_refused` a refused re-entry of the [main thread state](#main-thread-state), three counts of the [hook watchdog](#hook-watchdog), `hook_late` a keyboard callback that ended 17 ms or more after its event or ran that long, or a main thread that long away from its messages, which only makes the main thread read the modifiers again, and `paste_dropped` a `Paste` action that the executor dropped because another one waited, and the two counts of the budget of the hot path, `callback_over_budget` a keyboard callback of 100 us or more that ran no action on the hook thread and `callback_over_budget_with_action` one that ran the menu mask key or a fast action (roadmap item 3.5); neither warns, since a count is evidence and not a verdict. While a count is not 0, or a callback took 5 ms or more, the [log writer](#log-file-and-log-writer-thread) reports all of them every 60 s and at exit, in one line that ends with `longest_callback_us`. The line is a `[WARN]`, or an `[INFO]` when only counts that do not warn (`hook_late` and the two over-budget counters) are not 0 and no callback took 5 ms or more (roadmap items 1.7, 2.1, 2.4, 2.5 and 3.5). See [§18.6](config/errors.md#s18-6).
 
 ## D
 
@@ -158,7 +158,7 @@ What the [engine](#engine) returns for one event or timer: whether to `suppress`
 
 ### Default config
 
-The `config.ron` that the daemon writes when it starts without an argument and finds no `config.ron` next to the exe: the template `src/config/default_config.ron`, embedded with `include_str!` ([src/config/loader.rs:30-32](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/loader.rs#L30-L32), [src/config/loader.rs:151-173](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/loader.rs#L151-L173)). A reload never writes it ([KS-23](audit.md#ks-23), fixed). Its two active bindings are `CapsLock` → `SwitchLanguage` with `block_original_combo: true` and `Shift+CapsLock` → `ToggleCapsLock` ([src/config/default_config.ron:236-246](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/default_config.ron#L236-L246)); with the [auto-blocker](#auto-blocker) that makes 3 live bindings, or 2 when the Windows language hotkey is "Not assigned". The configuration reference also calls the file the template; see [Default bindings](overview.md#default-bindings).
+The `config.ron` that the daemon writes when it starts without an argument and finds no `config.ron` next to the exe: the template `src/config/default_config.ron`, embedded with `include_str!` ([src/config/loader.rs:30-32](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/loader.rs#L30-L32), [src/config/loader.rs:151-173](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/config/loader.rs#L151-L173)). A reload never writes it ([KS-23](audit.md#ks-23), fixed). Its two active bindings are `CapsLock` → `SwitchLanguage` with `block_original_combo: true` and `Shift+CapsLock` → `ToggleCapsLock` ([src/config/default_config.ron:253-263](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/config/default_config.ron#L253-L263)); with the [auto-blocker](#auto-blocker) that makes 3 live bindings, or 2 when the Windows language hotkey is "Not assigned". The configuration reference also calls the file the template; see [Default bindings](overview.md#default-bindings).
 
 ### Deferred trigger
 
@@ -170,7 +170,7 @@ See [Tap, Hold and DoubleTap](#tap-hold-and-doubletap).
 
 ### `dwExtraInfo`
 
-A pointer-sized field for application data in both `KEYBDINPUT`, which `SendInput` takes, and [`KBDLLHOOKSTRUCT`](#kbdllhookstruct), which a low-level hook receives; Windows carries the value from one to the other. key-switch-rs stores its [sentinel](#sentinel) there in every event it synthesizes and checks it in the hook adapter before the engine decides anything: such an event passes undecided, and since roadmap item 2.5 a modifier among them only updates the engine's flag for that modifier ([src/hook/keyboard_hook_callback.rs:246-249](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L246-L249)).
+A pointer-sized field for application data in both `KEYBDINPUT`, which `SendInput` takes, and [`KBDLLHOOKSTRUCT`](#kbdllhookstruct), which a low-level hook receives; Windows carries the value from one to the other. key-switch-rs stores its [sentinel](#sentinel) there in every event it synthesizes and checks it in the hook adapter before the engine decides anything: such an event passes undecided, and since roadmap item 2.5 a modifier among them only updates the engine's flag for that modifier ([src/hook/keyboard_hook_callback.rs:251-254](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L251-L254)).
 
 ## E
 
@@ -200,13 +200,13 @@ The owner's rule for `keys` bindings: the modifier families held, Shift, Ctrl, A
 
 ### Extended key
 
-A key that Windows marks with the extended-key flag, such as right Ctrl, right Alt, the arrow keys and the Insert, Delete, Home, End, Page Up and Page Down keys outside the numeric keypad, NumLock, and the keypad's divide and Enter keys. Without the flag, a program that reads [scan codes](#scan-code) can take such a key for its left-hand or keypad twin. A low-level hook receives the flag as `LLKHF_EXTENDED`, and synthesized input must set `KEYEVENTF_EXTENDEDKEY`; key-switch-rs ignores the first and never sets the second ([KS-36](audit.md#ks-36), not independently verified).
+A key that Windows marks with the extended-key flag, such as right Ctrl, right Alt, the arrow keys and the Insert, Delete, Home, End, Page Up and Page Down keys outside the numeric keypad, NumLock, and the keypad's divide and Enter keys. Without the flag, a program that reads [scan codes](#scan-code) can take such a key for its left-hand or keypad twin. A low-level hook receives the flag as `LLKHF_EXTENDED`, and synthesized input must set `KEYEVENTF_EXTENDEDKEY`; key-switch-rs ignores the first, and since roadmap item 3.1 it sets the second on every synthesized key record whose key is on Microsoft's extended-key list, whether or not the scan code the OS gives the key on the daemon's keyboard layout carries the `0xE0` prefix ([KS-36](audit.md#ks-36), partly fixed: the app-level half is not verified). Print Screen, Pause and NumLock go out without the flag; see [§6.8](config/keys.md#s6-8).
 
 ## F
 
 ### Fast action
 
-An action that runs on the thread that fires it, before the hook returns or in the main loop for a timer: `PressKey`, `Media`, `ToggleCapsLock`, `SwitchLanguage`, `SwitchLanguageBackward`, `PostMessage` and `DoNothing` ([src/core/windows_actions.rs:118-166](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L118-L166)). Each one only posts a message or sends one key press, and running it there keeps its output in order with the keys typed after it. Every other action goes to the [action executor](#action-executor); `BindAction::as_fast` decides, and a new action does not compile until its place is chosen. A fast action never logs: a failure is counted.
+An action that runs on the thread that fires it, before the hook returns or in the main loop for a timer: `PressKey`, `Media`, `ToggleCapsLock`, `SwitchLanguage`, `SwitchLanguageBackward`, `PostMessage` and `DoNothing` ([src/core/windows_actions.rs:169-236](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L169-L236)). Each one only posts a message or sends one key press, and running it there keeps its output in order with the keys typed after it. Every other action goes to the [action executor](#action-executor); `BindAction::as_fast` decides, and a new action does not compile until its place is chosen. A fast action never logs: a failure is counted.
 
 ### Filtered token
 
@@ -258,7 +258,7 @@ See [Tap, Hold and DoubleTap](#tap-hold-and-doubletap).
 
 ### Hook chain
 
-The ordered list of hook procedures of one type that Windows calls for each event, most recently installed first. A low-level keyboard hook passes an event on by calling `CallNextHookEx`, or keeps it from the rest of the chain and from the target window by returning a non-zero value, which key-switch-rs does with `LRESULT(1)` ([src/hook/keyboard_hook_callback.rs:450-456](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L450-L456)). At the audit a second daemon could run, and its hook ran first ([KS-20](audit.md#ks-20)); since item 1.5 one Windows session has one daemon. A reinstall by the [hook watchdog](#hook-watchdog) puts the daemon's new hook at the head of the chain.
+The ordered list of hook procedures of one type that Windows calls for each event, most recently installed first. A low-level keyboard hook passes an event on by calling `CallNextHookEx`, or keeps it from the rest of the chain and from the target window by returning a non-zero value, which key-switch-rs does with `LRESULT(1)` ([src/hook/keyboard_hook_callback.rs:445-451](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L445-L451)). At the audit a second daemon could run, and its hook ran first ([KS-20](audit.md#ks-20)); since item 1.5 one Windows session has one daemon. A reinstall by the [hook watchdog](#hook-watchdog) puts the daemon's new hook at the head of the chain.
 
 ### Hook thread
 
@@ -266,7 +266,7 @@ The thread that installed the [`WH_KEYBOARD_LL`](#wh_keyboard_ll) hook and runs 
 
 ### Hook watchdog
 
-The `hook-watchdog` thread, which finds a keyboard hook that Windows removed after a slow callback and has the main thread reinstall it ([src/hook/watchdog/mod.rs:1-63](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/watchdog/mod.rs#L1-L63); roadmap item 2.4, [KS-08](audit.md#ks-08), fixed). It receives the [raw input](#raw-input) of every keyboard on a message-only window of its own and, while keys are typed, compares it four times a second with the [heartbeat](#heartbeat). When keys arrive and the callback stays silent for more than 1 s, it asks for a reinstall; the main thread puts the new hook in first, then removes the old one. It never injects input, and idle it does not wake up. `swch status` reports what it found: `hook ok`, `hook not watched`, `hook reinstall failed` or `hook watchdog timer failing`, with the number of reinstalls.
+The `hook-watchdog` thread, which finds a keyboard hook that Windows removed after a slow callback and has the main thread reinstall it ([src/hook/watchdog/mod.rs:1-63](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/watchdog/mod.rs#L1-L63); roadmap item 2.4, [KS-08](audit.md#ks-08), fixed). It receives the [raw input](#raw-input) of every keyboard on a message-only window of its own and, while keys are typed, compares it four times a second with the [heartbeat](#heartbeat). When keys arrive and the callback stays silent for more than 1 s, it asks for a reinstall; the main thread puts the new hook in first, then removes the old one. It never injects input, and idle it does not wake up. `swch status` reports what it found: `hook ok`, `hook not watched`, `hook reinstall failed` or `hook watchdog timer failing`, with the number of reinstalls.
 
 ### Hot path
 
@@ -274,7 +274,7 @@ The code that runs for every keyboard event on the desktop: the hook callback, t
 
 ### Hot reload
 
-Applying an edited `config.ron` without restarting the daemon. A `notify` watcher on the config's folder feeds the `config-watcher` thread, which [debounces](#debounce) the events, calls `config::reload` and hands the list to the main thread, which swaps it through [ArcSwap](#arcswap) and resets the pending gestures in one step; a failed load, a missing file included, keeps the previous bindings ([src/hook/config_watcher.rs:122-213](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/config_watcher.rs#L122-L213), [src/hook/main_thread.rs:336-344](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/main_thread.rs#L336-L344)). The audit's ways around that guarantee ([KS-21](audit.md#ks-21), [KS-22](audit.md#ks-22), [KS-23](audit.md#ks-23)) and the stale gestures after a reload ([KS-31](audit.md#ks-31)) are fixed.
+Applying an edited `config.ron` without restarting the daemon. A `notify` watcher on the config's folder feeds the `config-watcher` thread, which [debounces](#debounce) the events, calls `config::reload` and hands the list to the main thread, which swaps it through [ArcSwap](#arcswap) and resets the pending gestures in one step; a failed load, a missing file included, keeps the previous bindings ([src/hook/config_watcher.rs:122-213](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/config_watcher.rs#L122-L213), [src/hook/main_thread.rs:337-345](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/main_thread.rs#L337-L345)). The audit's ways around that guarantee ([KS-21](audit.md#ks-21), [KS-22](audit.md#ks-22), [KS-23](audit.md#ks-23)) and the stale gestures after a reload ([KS-31](audit.md#ks-31)) are fixed.
 
 ## I
 
@@ -288,7 +288,7 @@ A [RON](#ron) extension that lets an `Option` field be written as its bare value
 
 ### Injected event
 
-A keyboard event created by software, typically with [`SendInput`](#sendinput), rather than by a keyboard. A low-level hook sees it with the `LLKHF_INJECTED` flag, plus `LLKHF_LOWER_IL_INJECTED` when the injecting process has a lower integrity level. key-switch-rs matches input injected by other programs like physical input; it reads `LLKHF_INJECTED` only to leave such an event's time stamp out of the late-callback note, because that stamp is the injector's ([src/hook/keyboard_hook_callback.rs:440-446](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L440-L446)). It recognises its own events by the [sentinel](#sentinel) alone: they pass undecided, and a modifier among them only updates the engine's flag for that modifier (roadmap item 2.5).
+A keyboard event created by software, typically with [`SendInput`](#sendinput), rather than by a keyboard. A low-level hook sees it with the `LLKHF_INJECTED` flag, plus `LLKHF_LOWER_IL_INJECTED` when the injecting process has a lower integrity level. key-switch-rs matches input injected by other programs like physical input; it reads `LLKHF_INJECTED` only to leave such an event's time stamp out of the late-callback note, because that stamp is the injector's ([src/hook/keyboard_hook_callback.rs:435-441](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L435-L441)). It recognises its own events by the [sentinel](#sentinel) alone: they pass undecided, and a modifier among them only updates the engine's flag for that modifier (roadmap item 2.5).
 
 ### Input signal
 
@@ -302,7 +302,7 @@ A mandatory label on every Windows process and securable object; the levels incl
 
 ### `KBDLLHOOKSTRUCT`
 
-The structure a [`WH_KEYBOARD_LL`](#wh_keyboard_ll) callback receives for each event, with the fields `vkCode`, `scanCode`, `flags`, `time` and `dwExtraInfo`. key-switch-rs copies four of them ([src/hook/keyboard_hook_callback.rs:425-430](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L425-L430)): `vkCode` and `dwExtraInfo` for the decision, and, since roadmap item 2.5, `time` and the `LLKHF_INJECTED` flag for the late-callback note, which counts `hook_late` when an event's callback ends 17 ms or more after its time stamp. The scan code, the extended-key flag and the injected flag play no part in matching, and the engine's clock is the callback's own `Instant`.
+The structure a [`WH_KEYBOARD_LL`](#wh_keyboard_ll) callback receives for each event, with the fields `vkCode`, `scanCode`, `flags`, `time` and `dwExtraInfo`. key-switch-rs copies four of them ([src/hook/keyboard_hook_callback.rs:410-415](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L410-L415)): `vkCode` and `dwExtraInfo` for the decision, and, since roadmap item 2.5, `time` and the `LLKHF_INJECTED` flag for the late-callback note, which counts `hook_late` when an event's callback ends 17 ms or more after its time stamp. The scan code, the extended-key flag and the injected flag play no part in matching, and the engine's clock is the callback's own `Instant`.
 
 ### Key rollover
 
@@ -314,11 +314,11 @@ See [HKL and keyboard layout](#hkl-and-keyboard-layout).
 
 ### KeyboardHook singleton
 
-The one process-wide `KeyboardHook` value, created on first use in a `LazyLock` static and reached through `get_hook()`, which returns a shared `&'static KeyboardHook` ([src/hook/keyboard_hook_callback.rs:156-168](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L156-L168)). It holds what the hooks share with the other threads: the binding list, the hook handles, the [enabled flag](#enabled-flag), the action executor's handle and the hook's health ([src/hook/keyboard_hook.rs:23-58](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook.rs#L23-L58)). The engine is not in it: it belongs to the [main thread state](#main-thread-state).
+The one process-wide `KeyboardHook` value, created on first use in a `LazyLock` static and reached through `get_hook()`, which returns a shared `&'static KeyboardHook` ([src/hook/keyboard_hook_callback.rs:161-173](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L161-L173)). It holds what the hooks share with the other threads: the binding list, the hook handles, the [enabled flag](#enabled-flag), the action executor's handle and the hook's health ([src/hook/keyboard_hook.rs:23-58](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook.rs#L23-L58)). The engine is not in it: it belongs to the [main thread state](#main-thread-state).
 
 ### `KEYEVENTF_UNICODE`
 
-A `SendInput` flag that sends a UTF-16 code unit in `wScan` instead of a virtual key. Windows delivers it as the pseudo key `VK_PACKET`, and the target window receives the character whatever keyboard layout is active. The macro `Text("...")` step uses it, one key-down and key-up pair per code unit ([src/data/sequence.rs:119-161](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L119-L161)).
+A `SendInput` flag that sends a UTF-16 code unit in `wScan` instead of a virtual key. Windows delivers it as the pseudo key `VK_PACKET`, and the target window receives the character whatever keyboard layout is active. The macro `Text("...")` step and the `Text` action use it, one key-down and key-up pair per code unit; a `\n`, `\r` or `\r\n` in the text is sent as one Enter press and a `\t` as one Tab press instead ([src/platform/input.rs:379-412](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/platform/input.rs#L379-L412)).
 
 ### KeySpec
 
@@ -336,7 +336,7 @@ The Windows shortcut that cycles input languages, stored as a string under `HKCU
 
 ### Latency bench
 
-`bench::latency_bench`, an ignored test that a lane runs by hand in a release build on its parent and on its head: `KS_BENCH_OUT=<file> cargo test --release --locked --lib bench::latency_bench -- --ignored --exact --test-threads=1`, with `KS_BENCH_LOAD=1` for the row under full CPU load. Its rows time the engine per event, the hook callback without a hook, gesture deadlines, the main loop and the watchdog's effect on the key path ([src/bench.rs:1-30](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/bench.rs#L1-L30); roadmap item 2.2). It is counted apart from the manual checks and never as a pass. See [Rules for every item](roadmap.md#rules-for-every-item).
+`bench::latency_bench`, an ignored test that a lane runs by hand in a release build on its parent and on its head: `KS_BENCH_OUT=<file> cargo test --release --locked --lib bench::latency_bench -- --ignored --exact --test-threads=1`, with `KS_BENCH_LOAD=1` for the row under full CPU load. Its rows time the engine per event, the hook callback without a hook, gesture deadlines, the main loop and the watchdog's effect on the key path ([src/bench.rs:1-30](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/bench.rs#L1-L30); roadmap item 2.2). It is counted apart from the manual checks and never as a pass. See [Rules for every item](roadmap.md#rules-for-every-item).
 
 ### Leader key
 
@@ -344,7 +344,7 @@ In Vim, a prefix key that starts a command typed as an ordered series of keys. T
 
 ### Log file and log-writer thread
 
-`%LOCALAPPDATA%\key-switch-rs\daemon.log`, where the daemon writes every log line with a UTC timestamp, rotating at 1 MiB into `daemon.1.log` and `daemon.2.log`. One `log-writer` thread owns the console output and the files; every other thread only queues its line, and the hook callback logs nothing but updates the [counters](#counters) ([src/logging/mod.rs:1-19](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/logging/mod.rs#L1-L19); roadmap item 1.7). Since item 2.4 a [panic hook](#panic-hook) writes a panic's message through it. The file is attached only after the [single-instance guard](#single-instance-guard). See [Log file](build-and-run.md#log-file).
+`%LOCALAPPDATA%\key-switch-rs\daemon.log`, where the daemon writes every log line with a UTC timestamp, rotating at 1 MiB into `daemon.1.log` and `daemon.2.log`. One `log-writer` thread owns the console output and the files; every other thread only queues its line, and the hook callback logs nothing but updates the [counters](#counters) ([src/logging/mod.rs:1-19](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/logging/mod.rs#L1-L19); roadmap item 1.7). Since item 2.4 a [panic hook](#panic-hook) writes a panic's message through it. The file is attached only after the [single-instance guard](#single-instance-guard). See [Log file](build-and-run.md#log-file).
 
 ### LowLevelHooksTimeout
 
@@ -362,7 +362,7 @@ The `Sequence([...])` action: a list of steps (`Delay`, `Text`, `Paste`, `Key`, 
 
 ### Main thread state
 
-`MainState`, what the daemon's main thread owns: the [engine](#engine), its gesture timers (a timer queue and one high-resolution waitable timer set for the earliest) and the [foreground cache](#foreground-cache) ([src/hook/main_thread.rs:276-308](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/main_thread.rs#L276-L308); roadmap item 2.2). It is a thread-local that only `with_main` borrows, with `try_borrow_mut`: a callback that runs while it is borrowed passes its event and is counted in `main_state_refused`, instead of a panic or a hang. Other threads reach the main thread only with requests. See [Threads and shared state](architecture.md#threads-and-locking).
+`MainState`, what the daemon's main thread owns: the [engine](#engine), its gesture timers (a timer queue and one high-resolution waitable timer set for the earliest) and the [foreground cache](#foreground-cache) ([src/hook/main_thread.rs:277-309](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/main_thread.rs#L277-L309); roadmap item 2.2). It is a thread-local that only `with_main` borrows, with `try_borrow_mut`: a callback that runs while it is borrowed passes its event and is counted in `main_state_refused`, instead of a panic or a hang. Other threads reach the main thread only with requests. See [Threads and shared state](architecture.md#threads-and-locking).
 
 ### Mask key
 
@@ -374,15 +374,15 @@ The experimental value of [`block_original_combo`](#block_original_combo): an [a
 
 ### Menu-mask key
 
-A harmless key event injected between a Win or Alt key-down and its key-up, so that Windows does not see a lone Win tap, which opens the Start menu, or a lone Alt tap, which activates the menu bar. AutoHotkey calls this `#MenuMaskKey`. key-switch-rs sends vk 0xE8, which is unassigned, down and up with its [sentinel](#sentinel), when it swallows a key event while Windows has an Alt or Win key down whose key-down it saw, and for [`MaskOnly`](#maskonly) ([src/core/constants.rs:36-48](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/constants.rs#L36-L48), [src/hook/keyboard_hook_callback.rs:336-378](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L336-L378); [KS-12](audit.md#ks-12), fixed). A `Tap`, `Hold` or `DoubleTap` on a lone Win or Alt whose key passes swallows nothing, so it is not masked.
+A harmless key event injected between a Win or Alt key-down and its key-up, so that Windows does not see a lone Win tap, which opens the Start menu, or a lone Alt tap, which activates the menu bar. AutoHotkey calls this `#MenuMaskKey`. key-switch-rs sends vk 0xE8, which is unassigned, down and up with its [sentinel](#sentinel), when it swallows a key event while Windows has an Alt or Win key down whose key-down it saw, and for [`MaskOnly`](#maskonly) ([src/core/constants.rs:36-48](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/constants.rs#L36-L48), src/platform/input.rs; [KS-12](audit.md#ks-12), fixed). A `Tap`, `Hold` or `DoubleTap` on a lone Win or Alt whose key passes swallows nothing, so it is not masked.
 
 ### Message loop
 
-The daemon's main loop, `MainThread::run`, on its main thread: one `MsgWaitForMultipleObjectsEx` for the gesture timer and every message, then `PeekMessageW` and `DispatchMessageW` until the queue is empty, and a drain of the requests, the [input signals](#input-signal) and the due timers ([src/hook/main_thread.rs:777-861](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/main_thread.rs#L777-L861); roadmap item 2.2). Windows delivers low-level hook callbacks, out-of-context WinEvent callbacks and window messages through the message queue of the thread that installed or created them, so that thread must keep pumping. The loop runs at `THREAD_PRIORITY_HIGHEST` and ends when `WM_QUIT` arrives from the [console control handler](#console-control-handler), the IPC `exit` command or the session end.
+The daemon's main loop, `MainThread::run`, on its main thread: one `MsgWaitForMultipleObjectsEx` for the gesture timer and every message, then `PeekMessageW` and `DispatchMessageW` until the queue is empty, and a drain of the requests, the [input signals](#input-signal) and the due timers ([src/hook/main_thread.rs:782-858](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/main_thread.rs#L782-L858); roadmap item 2.2). Windows delivers low-level hook callbacks, out-of-context WinEvent callbacks and window messages through the message queue of the thread that installed or created them, so that thread must keep pumping. The loop runs at `THREAD_PRIORITY_HIGHEST` and ends when `WM_QUIT` arrives from the [console control handler](#console-control-handler), the IPC `exit` command or the session end.
 
 ### Modifier key
 
-Shift, Ctrl, Alt or Win. The engine keeps flags for 11 modifier codes, the generic, left and right codes of Shift, Ctrl and Alt plus LWin and RWin ([src/engine/modifiers.rs:13-28](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/modifiers.rs#L13-L28)). Since roadmap item 2.5 the flags follow the key events: a keyboard reports the sided codes, and a generic code that a program injects is held from its key-down to its key-up. The [async key state](#async-key-state) only repairs what the hook did not see. For matching the engine groups the codes into the four families of [exact modifier matching](#exact-modifier-matching), and a [KeySpec](#keyspec) decides which side counts.
+Shift, Ctrl, Alt or Win. The engine keeps flags for 11 modifier codes, the generic, left and right codes of Shift, Ctrl and Alt plus LWin and RWin ([src/engine/modifiers.rs:13-28](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/engine/modifiers.rs#L13-L28)). Since roadmap item 2.5 the flags follow the key events: a keyboard reports the sided codes, and a generic code that a program injects is held from its key-down to its key-up. The [async key state](#async-key-state) only repairs what the hook did not see. For matching the engine groups the codes into the four families of [exact modifier matching](#exact-modifier-matching), and a [KeySpec](#keyspec) decides which side counts.
 
 ### Mod-tap
 
@@ -402,7 +402,7 @@ The daemon's handler for a panic, installed by `logging::init`: it logs `[ERROR]
 
 ### Payload key
 
-The non-modifier key of a combo, such as `Q` in `Win+Q`. It is the combo's [trigger key](#trigger-key): only its key-down can fire the combo, and only its events are suppressed, so the modifier events that passed earlier stay with the OS ([KS-12](audit.md#ks-12), [KS-19](audit.md#ks-19)). The macro `Combo` step also splits its keys into modifiers and payload ([src/data/sequence.rs:179-212](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L179-L212)).
+The non-modifier key of a combo, such as `Q` in `Win+Q`. It is the combo's [trigger key](#trigger-key): only its key-down can fire the combo, and only its events are suppressed, so the modifier events that passed earlier stay with the OS ([KS-12](audit.md#ks-12), [KS-19](audit.md#ks-19)). The macro `Combo` step also splits its keys into modifiers and payload ([src/data/sequence.rs:162-180](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L162-L180)).
 
 ### Per-key table
 
@@ -416,7 +416,7 @@ A process access right that Windows grants more widely than full query access, i
 
 ### Raw Input
 
-Windows' raw input API, which delivers the input of a device class to a registered window as `WM_INPUT`, before any keyboard layout; with `RIDEV_INPUTSINK` the window gets it whatever window has the foreground. The [hook watchdog](#hook-watchdog) registers its message-only window for every keyboard, reads the events in batches with `GetRawInputBuffer` and keeps only counts, never key data ([src/hook/installer.rs:130-142](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/installer.rs#L130-L142), [src/hook/watchdog/mod.rs:49-63](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/watchdog/mod.rs#L49-L63)). Windows allows one window per device class and process, so a later raw input user in the daemon must share it ([known issue 87](config/known-issues.md#s19-9)).
+Windows' raw input API, which delivers the input of a device class to a registered window as `WM_INPUT`, before any keyboard layout; with `RIDEV_INPUTSINK` the window gets it whatever window has the foreground. The [hook watchdog](#hook-watchdog) registers its message-only window for every keyboard, reads the events in batches with `GetRawInputBuffer` and keeps only counts, never key data ([src/hook/installer.rs:130-142](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/installer.rs#L130-L142), [src/hook/watchdog/mod.rs:49-63](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/watchdog/mod.rs#L49-L63)). Windows allows one window per device class and process, so a later raw input user in the daemon must share it ([known issue 87](config/known-issues.md#s19-9)).
 
 ### `repeat`
 
@@ -450,7 +450,7 @@ The `ShellExecuteW` verb that starts a program elevated after a UAC prompt. `swc
 
 ### Scan code
 
-The number the keyboard reports for a physical key position, before any keyboard layout is applied. A low-level hook receives it in `KBDLLHOOKSTRUCT::scanCode`. key-switch-rs ignores it when matching and sends `wScan: 0` with every virtual-key event it synthesizes, which matters to programs that read scan codes, such as remote-desktop clients and games ([KS-36](audit.md#ks-36), not independently verified).
+The number the keyboard reports for a physical key position, before any keyboard layout is applied. A low-level hook receives it in `KBDLLHOOKSTRUCT::scanCode`. key-switch-rs ignores it when matching; since roadmap item 3.1 every virtual-key event it synthesizes carries the scan code the OS gives the key on the daemon's keyboard layout, read once at startup, and the extended-key flag for every key on Microsoft's extended-key list, whether or not that code carries the `0xE0` prefix, which matters to programs that read scan codes, such as remote-desktop clients and games ([KS-36](audit.md#ks-36), partly fixed: the app-level half is not verified).
 
 ### Scheduled Task
 
@@ -574,7 +574,7 @@ The low-level keyboard hook: a callback installed with `SetWindowsHookExW(WH_KEY
 
 ### WinEvent hook
 
-An accessibility event callback installed with `SetWinEventHook`. key-switch-rs registers two, with `WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS` ([src/hook/keyboard_hook.rs:171-202](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook.rs#L171-L202)): on every `EVENT_SYSTEM_FOREGROUND` the [foreground cache](#foreground-cache) reads the new window and the [hiding count](#hiding-count) moves, so the main thread's next drain reads the modifiers, and on every `EVENT_SYSTEM_DESKTOPSWITCH` the main loop gets an [input signal](#input-signal) ([src/hook/keyboard_hook_callback.rs:475-547](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L475-L547)). Out-of-context events reach the installing thread through its message loop, so these hooks have the same [thread affinity](#thread-affinity) as the keyboard hook.
+An accessibility event callback installed with `SetWinEventHook`. key-switch-rs registers two, with `WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS` ([src/hook/keyboard_hook.rs:171-202](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook.rs#L171-L202)): on every `EVENT_SYSTEM_FOREGROUND` the [foreground cache](#foreground-cache) reads the new window and the [hiding count](#hiding-count) moves, so the main thread's next drain reads the modifiers, and on every `EVENT_SYSTEM_DESKTOPSWITCH` the main loop gets an [input signal](#input-signal) ([src/hook/keyboard_hook_callback.rs:470-542](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L470-L542)). Out-of-context events reach the installing thread through its message loop, so these hooks have the same [thread affinity](#thread-affinity) as the keyboard hook.
 
 ### Winner
 
@@ -590,4 +590,4 @@ The window message that asks a window to change the input language; `INPUTLANGCH
 
 ### `WM_KEYDOWN` and `WM_SYSKEYDOWN`
 
-The message identifiers a low-level hook receives in `wParam` for a key-down: `WM_SYSKEYDOWN` for Alt, F10 and keys pressed while Alt is held, and `WM_KEYDOWN` otherwise, with `WM_SYSKEYUP` and `WM_KEYUP` for the releases. The hook adapter treats both members of each pair alike ([src/hook/keyboard_hook_callback.rs:220-230](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L220-L230)).
+The message identifiers a low-level hook receives in `wParam` for a key-down: `WM_SYSKEYDOWN` for Alt, F10 and keys pressed while Alt is held, and `WM_KEYDOWN` otherwise, with `WM_SYSKEYUP` and `WM_KEYUP` for the releases. The hook adapter treats both members of each pair alike ([src/hook/keyboard_hook_callback.rs:225-235](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L225-L235)).

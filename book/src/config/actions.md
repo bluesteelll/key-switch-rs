@@ -1,6 +1,6 @@
 # Actions and macro steps
 
-`action` says what a binding does when it fires: switch the layout, press a key, post a window message, start a program, open a URL, press a media key, run a macro, or nothing. Facts describe commit `f4c1fb6`, the merge of roadmap item 2.5, except where a language request goes ([§13.2](#s13-2), [§13.4](#s13-4)): that describes, and links to, `6d67816`, the dialog-box fix (owner report 2026-10-30) and the last change of the program's behaviour on `master`; the `Text` action ([§13.10](#s13-10)) describes branch `feat/text-action`, and the `Paste` action and step ([§13.11](#s13-11), [§14.5](#s14-5)) describe branch `feat/clipboard-paste`. How actions behave in Windows is inferred from the code and was not observed on a live daemon.
+`action` says what a binding does when it fires: switch the layout, press a key, post a window message, start a program, open a URL, press a media key, run a macro, or nothing. Facts describe commit `6381f59`, the input module of roadmap item 3.1 (branch `fix/input-module`), except where a language request goes ([§13.2](#s13-2), [§13.4](#s13-4)): that describes, and links to, `6d67816`, the dialog-box fix (owner report 2026-10-30); the `Text` action ([§13.10](#s13-10)) describes branch `feat/text-action`, and the `Paste` action and step ([§13.11](#s13-11), [§14.5](#s14-5)) describe branch `feat/clipboard-paste`. How actions behave in Windows is inferred from the code and was not observed on a live daemon.
 
 <a id="s13"></a>
 ## 13. Actions (`action`)
@@ -22,7 +22,7 @@
 | `Sequence` | `Sequence([Text("hi"), Key("Enter")])` | A macro; runs on the action executor ([§14](#s14)) |
 | `DoNothing` | `DoNothing` | Does nothing (needed only to suppress a key) |
 
-The code also has `LockWorkstation`, `ShowDesktop` and `TaskManager` ([src/system/system_function.rs:18-25](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/system/system_function.rs#L18-L25)), but `RawAction` has no variants for them, so they are not available from the config: `action: LockWorkstation` gives ``Unexpected variant named `LockWorkstation` in enum `RawAction`, expected one of `SwitchLanguage`, ... or `DoNothing` instead``. Other macro steps do not work outside `Sequence`: `action: Window(Minimize)` and `action: Key("A")` give an error of the same form. `Text` and `Paste` are both actions and steps.
+The code also has `LockWorkstation`, `ShowDesktop` and `TaskManager` ([src/system/system_function.rs:18-25](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/system/system_function.rs#L18-L25)), but `RawAction` has no variants for them, so they are not available from the config: `action: LockWorkstation` gives ``Unexpected variant named `LockWorkstation` in enum `RawAction`, expected one of `SwitchLanguage`, ... or `DoNothing` instead``. Other macro steps do not work outside `Sequence`: `action: Window(Minimize)` and `action: Key("A")` give an error of the same form. `Text` and `Paste` are both actions and steps.
 
 **Variant forms** (names are case-sensitive, including the arguments of `Media(...)` and `Window(...)`):
 
@@ -62,14 +62,14 @@ One known issue and two fixes cut across several actions:
 > **Fixed on `feat/action-executor` ([KS-08](../audit.md#ks-08), roadmap [item 2.1](../roadmap.md#21-action-executor)).** `Launch` and `OpenUrl` no longer run inside the hook callback. `CreateProcessW` and `ShellExecuteW` can take hundreds of milliseconds, and a callback that runs longer than `LowLevelHooksTimeout` (at most 1000 ms on Windows 10 1709 and later) gets the hook silently removed; they now run on the action executor, and the hook returns at once. `Sequence([Launch(...)])` and `Sequence([OpenUrl(...)])` are no longer needed as a workaround. The fast actions still run in the callback, by design; noticing a hook that Windows removed is roadmap [item 2.4](../roadmap.md#24-hook-watchdog).
 
 > [!WARNING]
-> **Known issue ([KS-19](../audit.md#ks-19)).** Synthesized keys combine with physically held modifiers ([src/core/windows_actions.rs:257](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L257), [src/data/sequence.rs:179](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L179)). The trigger's modifier presses have already reached the OS; only the key that completed the combination is suppressed. Example: with `keys: "Ctrl+J", action: PressKey("Down")` the application receives Ctrl+Down. Workaround: triggers without modifiers (`F13`–`F24`, `CapsLock`, `Pause`), and in a macro a first step `Delay(150…300)` so that the user has time to release the keys. A `Paste` waits until the modifiers are released instead ([§13.11](#s13-11)).
+> **Known issue ([KS-19](../audit.md#ks-19)).** Synthesized keys combine with physically held modifiers (src/platform/input.rs, [src/data/sequence.rs:169](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L169)). The trigger's modifier presses have already reached the OS; only the key that completed the combination is suppressed. Example: with `keys: "Ctrl+J", action: PressKey("Down")` the application receives Ctrl+Down. Workaround: triggers without modifiers (`F13`–`F24`, `CapsLock`, `Pause`), and in a macro a first step `Delay(150…300)` so that the user has time to release the keys. A `Paste` waits until the modifiers are released instead ([§13.11](#s13-11)).
 
 > [!NOTE]
-> **The menu mask key** (fixed on `feat/mask-key`, [KS-12](../audit.md#ks-12)). When the hook swallows a key event (a key-down, an auto-repeat or a key-up) while Windows has a Win or Alt key down whose key-down it saw, it first sends virtual-key code 0xE8 down and up, tagged as the daemon's own input ([src/engine/mod.rs:1011-1019](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/mod.rs#L1011-L1019), [src/hook/keyboard_hook_callback.rs:298-378](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L298-L378)). Windows then sees a key between the Win or Alt press and its release, so `Win+X` or `Alt+X` with any action, `SwitchLanguage*`, `PostMessage`, `Launch`, `OpenUrl` and `DoNothing` included, no longer opens the Start menu or activates the menu bar on release. This is the technique of AutoHotkey's `#MenuMaskKey`. 0xE8 is unassigned by Microsoft and types nothing, but applications, games, key-logging tools and other keyboard hooks see it as injected input. An Alt or Win whose own key-down a binding swallowed is not masked for: Windows never saw it. A `Tap`, `Hold` or `DoubleTap` on `Win` or `Alt` alone that lets the key through is not covered: nothing is swallowed there ([§11.8](triggers-conditions.md#s11-8)).
+> **The menu mask key** (fixed on `feat/mask-key`, [KS-12](../audit.md#ks-12)). When the hook swallows a key event (a key-down, an auto-repeat or a key-up) while Windows has a Win or Alt key down whose key-down it saw, it first sends virtual-key code 0xE8 down and up, tagged as the daemon's own input ([src/engine/mod.rs:1011-1019](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/engine/mod.rs#L1011-L1019), [src/hook/keyboard_hook_callback.rs:303-377](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L303-L377); the two strokes are built in src/platform/input.rs). Windows then sees a key between the Win or Alt press and its release, so `Win+X` or `Alt+X` with any action, `SwitchLanguage*`, `PostMessage`, `Launch`, `OpenUrl` and `DoNothing` included, no longer opens the Start menu or activates the menu bar on release. This is the technique of AutoHotkey's `#MenuMaskKey`. 0xE8 is unassigned by Microsoft and types nothing, but applications, games, key-logging tools and other keyboard hooks see it as injected input. An Alt or Win whose own key-down a binding swallowed is not masked for: Windows never saw it. A `Tap`, `Hold` or `DoubleTap` on `Win` or `Alt` alone that lets the key through is not covered: nothing is swallowed there ([§11.8](triggers-conditions.md#s11-8)).
 
 Two further rules apply to every action:
 
-- `SendInput` events are tagged in `dwExtraInfo` ([src/core/constants.rs:15-28](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/constants.rs#L15-L28)), and the daemon's own hook passes them through without deciding them; for a modifier among them it only updates the decision core's flag of that modifier ([src/hook/keyboard_hook_callback.rs:246-249](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/hook/keyboard_hook_callback.rs#L246-L249)). The output of one action therefore never triggers another binding: there is no chaining and no looping (`CapsLock → ToggleCapsLock` does not recurse), and the auto-blocker does not block the daemon's own synthesized input. To other programs this is ordinary injected input with the `LLKHF_INJECTED` flag.
+- `SendInput` events are tagged in `dwExtraInfo` ([src/core/constants.rs:15-28](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/constants.rs#L15-L28)), and the daemon's own hook passes them through without deciding them; for a modifier among them it only updates the decision core's flag of that modifier ([src/hook/keyboard_hook_callback.rs:251-254](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/hook/keyboard_hook_callback.rs#L251-L254)). The output of one action therefore never triggers another binding: there is no chaining and no looping (`CapsLock → ToggleCapsLock` does not recurse), and the auto-blocker does not block the daemon's own synthesized input. To other programs this is ordinary injected input with the `LLKHF_INJECTED` flag.
 - Process rights. The release build requests `requireAdministrator` when it is linked with the MSVC linker ([build.rs:24-43](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/build.rs#L24-L43)): the daemon runs elevated, so `PostMessage` and `SendInput` reach any window. The debug build runs with the rights of whoever started it; UIPI then blocks input to elevated windows: a refused `PostMessage` is counted in `post_message_failed` ([§18.6](errors.md#s18-6)), while `SendInput` is blocked silently.
 
 <a id="s13-2"></a>
@@ -101,7 +101,7 @@ No arguments. Code: [src/system/system_function.rs:44-64](https://github.com/blu
 ( keys: "Shift+CapsLock", action: ToggleCapsLock ),
 ```
 
-No arguments. Call: `SendInput` with a press and a release of `VK_CAPITAL (0x14)`, `wScan = 0` ([src/system/system_function.rs:119-159](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/system/system_function.rs#L119-L159)). The CapsLock state toggles as with a physical press. The hook passes the synthesized press through, so `keys: "CapsLock", action: ToggleCapsLock` does not loop. If the trigger is `Shift+CapsLock` (as in the template), the OS sees Shift+CapsLock, because Shift is physically held ([KS-19](../audit.md#ks-19)). `block_original_combo` has no effect here.
+No arguments. Call: `SendInput` with a press and a release of `VK_CAPITAL (0x14)`, whose `wScan` is the scan code the OS gives the key on the daemon's keyboard layout (src/platform/input.rs). The CapsLock state toggles as with a physical press. The hook passes the synthesized press through, so `keys: "CapsLock", action: ToggleCapsLock` does not loop. If the trigger is `Shift+CapsLock` (as in the template), the OS sees Shift+CapsLock, because Shift is physically held ([KS-19](../audit.md#ks-19)). `block_original_combo` has no effect here.
 
 Windows behaviour, not tested in the project: with the "To turn off Caps Lock: Press the SHIFT key" setting, a synthesized CapsLock does not turn the mode off.
 
@@ -172,7 +172,7 @@ In practice:
 
 - The argument is **one** key name, following the rules of [§6](keys.md#s6): case and all whitespace characters are ignored. An empty string is an error: `PressKey: unknown key ""`.
 - Combinations are not accepted: `PressKey("Ctrl+C")` → `PressKey: unknown key "Ctrl+C"`. A combination is sent like this: `Sequence([Combo("Ctrl+C")])`.
-- Code: [src/core/windows_actions.rs:257-291](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L257-L291). One `SendInput` call with two events: the press and the release of the VK; `wScan = 0`, and neither `KEYEVENTF_EXTENDEDKEY` nor `KEYEVENTF_SCANCODE` is set ([§6.8](keys.md#s6-8), [KS-36](../audit.md#ks-36)). If some of the events are lost, the press is counted in `key_press_short`, which the `[WARN] counters since the last report: ...` line reports; no line names the key.
+- Code: src/platform/input.rs. One `SendInput` call with two events: the press and the release of the VK; `wScan` is the scan code the OS gives the key on the daemon's keyboard layout, `KEYEVENTF_EXTENDEDKEY` is set when that code carries the `0xE0` prefix, and `KEYEVENTF_SCANCODE` is never set ([§6.8](keys.md#s6-8), [KS-36](../audit.md#ks-36)). If some of the events are lost, the press is counted in `key_press_short`, which the `[WARN] counters since the last report: ...` line reports; no line names the key.
 - It is a **tap**, not a hold. With `Immediate`, a held trigger produces a series of taps at the auto-repeat rate, unless the binding sets `repeat: false`. `PressKey("LShift")` is one short Shift press, not a held Shift, and a held trigger of `PressKey("CapsLock")` toggles CapsLock on every repeat: write `repeat: false` for a toggle key or a modifier.
 - Output goes by VK, so the character depends on the current layout and on the held modifiers. `PressKey("Q")` in the Russian layout types "й". For layout-independent text use `Text("...")` ([§13.10](#s13-10)).
 - Names with a side (`LShift`, `RAlt`, `RWin` …) are allowed here and send their own VK.
@@ -189,7 +189,7 @@ Launch(exe: "<name or path>", args: ["arg1", "arg2"] = [])
 | `exe` | string | required (``Unexpected missing field named `exe` in `Launch` ``) |
 | `args` | list of strings | `[]`. A string instead of a list → ``Expected opening `[` ``; a number in the list → `Expected string` |
 
-Code: `std::process::Command::new(exe).args(args).spawn()` ([src/core/windows_actions.rs:312-326](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L312-L326)). The child process handle is dropped at once; nobody waits for the process to exit.
+Code: `std::process::Command::new(exe).args(args).spawn()` ([src/core/windows_actions.rs:328-342](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L328-L342)). The child process handle is dropped at once; nobody waits for the process to exit.
 
 - **No shell.** `%VAR%` is not expanded, and there are no pipes or redirections. Each element of `args` is a separate argument; Rust quotes it itself when it contains spaces. Do not put several arguments into one string.
 - **How `exe` is found** (Rust std rules for Windows):
@@ -201,10 +201,10 @@ Code: `std::process::Command::new(exe).args(args).spawn()` ([src/core/windows_ac
 - Errors are logged to the daemon console and to `daemon.log`: `[ERROR] Launch "...": <text>`. The text is `program not found` when the program is not found, `program path has no file name` for `exe: ""`, and otherwise the OS message. The loader does not check that the file exists, so `Launch(exe: "")` loads.
 
 > [!WARNING]
-> **Known issue ([KS-09](../audit.md#ks-09)).** Processes are started elevated ([src/core/windows_actions.rs:318](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L318)). The release daemon runs with `requireAdministrator` ([build.rs:27-36](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/build.rs#L27-L36)), so every program it launches gets administrator rights without a UAC prompt. For example, dragging files into such a program from a normal Explorer window does not work. There is no de-elevation.
+> **Known issue ([KS-09](../audit.md#ks-09)).** Processes are started elevated ([src/core/windows_actions.rs:334-334](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L334)). The release daemon runs with `requireAdministrator` ([build.rs:27-36](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/build.rs#L27-L36)), so every program it launches gets administrator rights without a UAC prompt. For example, dragging files into such a program from a normal Explorer window does not work. There is no de-elevation.
 
 > [!WARNING]
-> **Known issue ([KS-09](../audit.md#ks-09), [KS-34](../audit.md#ks-34)).** Console programs attach to the daemon's console ([src/core/windows_actions.rs:318](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L318); the doc comment at [src/core/windows_actions.rs:35-38](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L35-L38) says so since [`13ce323`](https://github.com/bluesteelll/key-switch-rs/commit/13ce323)). The daemon is a console application, and `spawn` is called without creation flags. So `cmd`, `powershell`, `python` and CLI utilities do not get a window of their own: they write to the daemon's console, share its input, and exit on Ctrl+C or when its console is closed. GUI programs are not affected. Workaround: `Launch(exe: "wt.exe", args: [...])`, or `Launch(exe: "cmd.exe", args: ["/c", "start", "", "powershell.exe"])` (`start` opens a new console window), or `OpenUrl("powershell.exe")` (a new console, but without arguments).
+> **Known issue ([KS-09](../audit.md#ks-09), [KS-34](../audit.md#ks-34)).** Console programs attach to the daemon's console ([src/core/windows_actions.rs:334-334](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L334); the doc comment at [src/core/windows_actions.rs:33-36](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L33-L36) says so since [`13ce323`](https://github.com/bluesteelll/key-switch-rs/commit/13ce323)). The daemon is a console application, and `spawn` is called without creation flags. So `cmd`, `powershell`, `python` and CLI utilities do not get a window of their own: they write to the daemon's console, share its input, and exit on Ctrl+C or when its console is closed. GUI programs are not affected. Workaround: `Launch(exe: "wt.exe", args: [...])`, or `Launch(exe: "cmd.exe", args: ["/c", "start", "", "powershell.exe"])` (`start` opens a new console window), or `OpenUrl("powershell.exe")` (a new console, but without arguments).
 
 > [!NOTE]
 > **Fixed on `feat/action-executor` ([KS-08](../audit.md#ks-08)).** It runs on the action executor, not on the hook thread ([§13.1](#s13-1)); `Sequence([Launch(...)])` and `trigger: Hold(…)` are no longer needed for that.
@@ -221,7 +221,7 @@ Roadmap [item 3.3](../roadmap.md#33-launch-and-openurl-without-elevation) starts
 ( keys: "F16", action: OpenUrl(r"D:\key-switch-rs") ),
 ```
 
-The argument is one string, and there are no other parameters: `OpenUrl()` → `Expected string`, `OpenUrl("a", "b")` → ``Expected closing `)` ``. Call: `ShellExecuteW(NULL, "open", <string>, NULL, NULL, SW_SHOWNORMAL)` ([src/core/windows_actions.rs:328-351](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L328-L351)).
+The argument is one string, and there are no other parameters: `OpenUrl()` → `Expected string`, `OpenUrl("a", "b")` → ``Expected closing `)` ``. Call: `ShellExecuteW(NULL, "open", <string>, NULL, NULL, SW_SHOWNORMAL)` ([src/core/windows_actions.rs:344-367](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L344-L367)).
 
 - It accepts anything the shell can "open": URLs of any registered scheme (`https:`, `mailto:`, `ms-settings:` …), documents (opened with the associated program), folders (opened in Explorer), and program names, including those registered in App Paths.
 - Command-line arguments cannot be passed (`lpParameters = NULL`); use `Launch` for that.
@@ -233,7 +233,7 @@ The argument is one string, and there are no other parameters: `OpenUrl()` → `
 > **Fixed on `feat/action-executor` ([KS-08](../audit.md#ks-08)).** The call is still synchronous, but it runs on the action executor, which initialises COM as a single-threaded apartment, as `ShellExecuteW` asks; the hook returns at once ([§13.1](#s13-1)). While the call runs (a cold browser, a dialog), the other queued actions and macros wait.
 
 > [!WARNING]
-> **Known issue ([KS-09](../audit.md#ks-09)).** The new handler process inherits the daemon's elevated rights, as with `Launch` ([src/core/windows_actions.rs:335](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L335)).
+> **Known issue ([KS-09](../audit.md#ks-09)).** The new handler process inherits the daemon's elevated rights, as with `Launch` ([src/core/windows_actions.rs:351-351](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L351)).
 
 <a id="s13-8"></a>
 ### 13.8 `Media`
@@ -244,7 +244,7 @@ Media(PlayPause | Stop | Next | Previous | VolumeUp | VolumeDown | VolumeMute)
 
 The argument is an identifier without quotes, and case matters. `Media("PlayPause")` and `Media()` → `Expected identifier`, `Media(Play)` and `Media(playpause)` → ``Unexpected variant named `Play` in enum `MediaKeyRef` ``, `Media` without parentheses → ``Expected opening `(` ``. How the variants map to VK codes and key names is shown in the media and volume table in [§6.4](keys.md#s6-4).
 
-The mechanism is the same as for `PressKey`: one VK tap ([src/core/windows_actions.rs:67-79](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L67-L79), [src/core/windows_actions.rs:162](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L162)). Windows handles these keys globally: volume with the on-screen indicator, and control of the current media session. One tap of `VolumeUp` or `VolumeDown` is one system volume step. With `Immediate`, holding the trigger changes the volume continuously; the other media keys fire once per press unless the binding sets `repeat: true` ([§11.3](triggers-conditions.md#s11-3)). `PressKey("VolumeMute")` is equivalent to `Media(VolumeMute)`, while `PressKey("Stop")`, `PressKey("Next")` and `PressKey("Previous")` are `unknown key` errors.
+The mechanism is the same as for `PressKey`: one VK tap ([src/core/windows_actions.rs:116-128](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L116-L128), [src/core/windows_actions.rs:230-232](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L230-L232)). Windows handles these keys globally: volume with the on-screen indicator, and control of the current media session. One tap of `VolumeUp` or `VolumeDown` is one system volume step. With `Immediate`, holding the trigger changes the volume continuously; the other media keys fire once per press unless the binding sets `repeat: true` ([§11.3](triggers-conditions.md#s11-3)). `PressKey("VolumeMute")` is equivalent to `Media(VolumeMute)`, while `PressKey("Stop")`, `PressKey("Next")` and `PressKey("Previous")` are `unknown key` errors.
 
 <a id="s13-9"></a>
 ### 13.9 `DoNothing`
@@ -254,7 +254,7 @@ The mechanism is the same as for `PressKey`: one VK tap ([src/core/windows_actio
 ( keys: "Ctrl+W", action: DoNothing ),   // forbid Ctrl+W
 ```
 
-It executes nothing ([src/core/windows_actions.rs:163](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/core/windows_actions.rs#L163)). It is used together with `block_default: true` (the default for every `Immediate` binding) to swallow a key or a combination. Auto-blockers use `DoNothing` too ([src/data/binding.rs:156-171](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/binding.rs#L156-L171)), although the engine never fires their action ([§15.1](matching.md#s15-1)).
+It executes nothing ([src/core/windows_actions.rs:233-233](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/core/windows_actions.rs#L233)). It is used together with `block_default: true` (the default for every `Immediate` binding) to swallow a key or a combination. Auto-blockers use `DoNothing` too ([src/data/binding.rs:156-171](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/binding.rs#L156-L171)), although the engine never fires their action ([§15.1](matching.md#s15-1)).
 
 - Only the key that completed the combination is suppressed. For `Ctrl+W` the application sees just a press and a release of Ctrl.
 
@@ -355,7 +355,7 @@ Puts the text on the clipboard, sends the paste keystroke and then puts the prev
 > [!WARNING]
 > **A busy browser or Electron page.** The check of step 10 asks the target window's own thread. In Chrome, Edge and Electron or WebView2 applications (Slack, Discord, VS Code, Teams) that thread answers at once while the page, which handles the Ctrl+V, can still be busy: the restore then comes after `restore_delay` and a page busy for longer pastes the previous content, a copied password for example. Give such windows a longer delay with a `when:`, such as `( keys: "F15", action: Paste(text: "Thanks!", restore_delay: 1500), when: AppEquals("slack.exe") )` ([§19](known-issues.md#s19) row 105). Remote Desktop and virtual machine windows read the clipboard late too (row 96).
 
-Further limits: [§19](known-issues.md#s19) rows 93 to 106 (a killed daemon, formats that are not put back, a slow owner, the order with typed keys, the scan code of the keystroke, `CF_TEXT` readers, a clipboard owner that never answers).
+Further limits: [§19](known-issues.md#s19) rows 93 to 106 (a killed daemon, formats that are not put back, a slow owner, the order with typed keys, whether `Shift+Insert` pastes in every terminal, `CF_TEXT` readers, a clipboard owner that never answers).
 
 <a id="s14"></a>
 ## 14. The `Sequence([...])` macro and its steps
@@ -425,9 +425,9 @@ action: Sequence([ <step>, <step>, ... ])
 
 `Text("Привет, мир")`. It accepts any RON string, including raw strings and escapes ([§3.9](ron-syntax.md#s3-9)). `Text(123)`, `Text('a')` and `Text()` → `Expected string`. `Text("")` is a no-op. As an action, `Text("")` is a load error ([§13.10](#s13-10)).
 
-Code: [src/data/sequence.rs:123-161](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L123-L161).
+Code: [src/data/sequence.rs:134-152](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L134-L152).
 
-- The string is converted to UTF-16. For each code unit two `INPUT` events are built: a press and a release with `KEYEVENTF_UNICODE`, `wVk = 0`, and `wScan` = the code unit.
+- The string is converted to UTF-16. For each code unit two `INPUT` events are built: a press and a release with `KEYEVENTF_UNICODE`, `wVk = 0`, and `wScan` = the code unit. `\n`, `\r` and `\r\n` are one `VK_RETURN` press each and `\t` is one `VK_TAB` press, sent as keys with their own scan codes, so the target sees the key and not the character.
 - The whole string goes out in **one** `SendInput` call: it does not interleave with physical input, but it is not slowed down either. If some of the events are lost, the console shows `[WARN] type_text: SendInput sent N of M inputs`.
 - Windows delivers such input as `VK_PACKET` and then `WM_CHAR`. Consequences:
   - the input does not depend on the layout, CapsLock or Shift: `Text("Привет")` types Cyrillic in the English layout;
@@ -435,10 +435,10 @@ Code: [src/data/sequence.rs:123-161](https://github.com/bluesteelll/key-switch-r
   - a very long string goes out as one batch, and some applications lose characters. Split it into several `Text` steps with `Delay`;
   - programs that do not handle `VK_PACKET` (some games, RDP and VM clients) may not receive the text.
 
-> [!WARNING]
-> **Known issue.** `\n`, `\t` and `\r` do not turn into the Enter and Tab keys ([src/data/sequence.rs:132-135](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L132-L135)). The application receives the **character** U+000A, U+0009 or U+000D as `WM_CHAR`, not a `VK_RETURN` or `VK_TAB` key press. Simple input fields may insert a line break or a tab, but anything that reacts to the key itself (sending in a messenger, submitting a form, moving the focus with Tab, autocompletion, terminals) does not see it. The reliable way: `Text("line 1"), Key("Enter"), Text("line 2")`.
+> [!NOTE]
+> **Fixed** (roadmap item 3.1, known issue 34). `\n`, `\r` and `\r\n` press Enter and `\t` presses Tab, so anything that reacts to the key itself (sending in a messenger, submitting a form, moving the focus with Tab, autocompletion, terminals) sees it; `Text("line 1"), Key("Enter"), Text("line 2")` is no longer needed for that.
 
-- A real line break inside the literal also becomes part of the text. In a file with CRLF line endings (the default for editors on Windows) that is `"\r\n"`, that is, two characters.
+- A real line break inside the literal also becomes part of the text. In a file with CRLF line endings (the default for editors on Windows) that is `"\r\n"`, that is, two characters, which press Enter once.
 
 <a id="s14-5"></a>
 ### 14.5 `Paste("...")`
@@ -457,7 +457,7 @@ Code: [src/data/sequence.rs:123-161](https://github.com/bluesteelll/key-switch-r
 <a id="s14-6"></a>
 ### 14.6 `Key("...")`
 
-`Key("Enter")` is a single key name, as in `PressKey`. `Key("Ctrl+S")` → `step #0: Key: unknown key "Ctrl+S"`, `Key("Bogus")` → `Key: unknown key "Bogus"`, `Key()` → `Expected string`. The behaviour is the same as for `PressKey` ([src/data/sequence.rs:163-174](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L163-L174)): a VK tap, no modifiers are added, the result depends on the layout, and physically held modifiers combine with it ([KS-19](../audit.md#ks-19)). Lost events are printed as `[WARN] press_key: SendInput sent N of 2 ...`.
+`Key("Enter")` is a single key name, as in `PressKey`. `Key("Ctrl+S")` → `step #0: Key: unknown key "Ctrl+S"`, `Key("Bogus")` → `Key: unknown key "Bogus"`, `Key()` → `Expected string`. The behaviour is the same as for `PressKey` ([src/data/sequence.rs:154-160](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L154-L160)): a VK tap, no modifiers are added, the result depends on the layout, and physically held modifiers combine with it ([KS-19](../audit.md#ks-19)). Lost events are printed as `[WARN] press_key: SendInput sent N of 2 ...`.
 
 <a id="s14-7"></a>
 ### 14.7 `Combo("...")`
@@ -466,7 +466,7 @@ Code: [src/data/sequence.rs:123-161](https://github.com/bluesteelll/key-switch-r
 
 Errors: `Combo "": combo is empty` (the same for a string of only spaces); `Combo "Ctrl++A": empty segment in combo "Ctrl++A" (stray '+'?)` (the same for `"Ctrl+"`); `Combo "Ctrl+Foo": unknown key "Foo" in combo "Ctrl+Foo"`.
 
-Press order ([src/data/sequence.rs:179-244](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L179-L244)). The keys are split into modifiers (`Shift`, `LShift`, `RShift`, `Ctrl`, `LCtrl`, `RCtrl`, `Alt`, `LAlt`, `RAlt`, `Win` = `LWin`, `RWin` and their synonyms) and main keys (all the others). Then one `SendInput` call sends:
+Press order ([src/platform/input.rs:449-467](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/platform/input.rs#L449-L467)). The keys are split into modifiers (`Shift`, `LShift`, `RShift`, `Ctrl`, `LCtrl`, `RCtrl`, `Alt`, `LAlt`, `RAlt`, `Win` = `LWin`, `RWin` and their synonyms) and main keys (all the others). Then one `SendInput` call sends:
 
 1. the modifier presses, in written order;
 2. the main key presses, in written order;
@@ -482,11 +482,11 @@ Examples:
 - Shortcuts such as Ctrl+S work in any layout, because applications check the VK.
 
 > [!WARNING]
-> **Known issue ([KS-19](../audit.md#ks-19)).** The modifier releases are sent even if the user is physically holding the same modifier. After that the OS considers the key released although it is down ([src/data/sequence.rs:200-202](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L200-L202)).
+> **Known issue ([KS-19](../audit.md#ks-19)).** The modifier releases are sent even if the user is physically holding the same modifier. After that the OS considers the key released although it is down ([src/platform/input.rs:449-467](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/platform/input.rs#L449-L467)).
 
-- Held modifiers that are not in the combination are added to it: with Shift held, `Combo("Ctrl+S")` turns into Ctrl+Shift+S ([src/data/sequence.rs:179](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L179); [§13.1](#s13-1), [KS-19](../audit.md#ks-19)).
+- Held modifiers that are not in the combination are added to it: with Shift held, `Combo("Ctrl+S")` turns into Ctrl+Shift+S ([src/data/sequence.rs:169](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L169); [§13.1](#s13-1), [KS-19](../audit.md#ks-19)).
 
 <a id="s14-8"></a>
 ### 14.8 `Launch(...)`, `OpenUrl("...")` and `Media(...)` as steps
 
-The syntax and semantics are the same as for the actions of the same name ([§13.6](#s13-6)–[§13.8](#s13-8), [src/data/sequence.rs:113-115](https://github.com/bluesteelll/key-switch-rs/blob/f4c1fb6/src/data/sequence.rs#L113-L115)), including the elevated rights and the console for `Launch` ([KS-09](../audit.md#ks-09)). They run on the action executor, as those actions do. `Launch` waits neither for the process to start nor for its window to appear, so put a `Delay(...)` before typing into a new window.
+The syntax and semantics are the same as for the actions of the same name ([§13.6](#s13-6)–[§13.8](#s13-8), [src/data/sequence.rs:128-130](https://github.com/bluesteelll/key-switch-rs/blob/6381f59/src/data/sequence.rs#L128-L130)), including the elevated rights and the console for `Launch` ([KS-09](../audit.md#ks-09)). They run on the action executor, as those actions do. `Launch` waits neither for the process to start nor for its window to appear, so put a `Delay(...)` before typing into a new window.

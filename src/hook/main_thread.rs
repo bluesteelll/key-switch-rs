@@ -715,6 +715,10 @@ impl MainThread {
             timers,
             foreground: ForegroundCache::new(),
         };
+        // The scan table is filled before the `installed` check, so that a
+        // `new()` which fails on that check still leaves every record with
+        // its scan code (cut D6, K1-M11).
+        crate::platform::input::init_scan_table();
         let installed = MAIN.with(|main| match main.try_borrow_mut() {
             Ok(mut slot) if slot.is_none() => {
                 *slot = Some(state);
@@ -1026,6 +1030,80 @@ mod tests {
     // only `WM_NULL` and `WM_CLOSE` to a message-only window of that thread,
     // and every action is `DoNothing` or a macro that a recording runner
     // takes; a fast action is only recorded under test anyway.
+
+    /// Every key record carries its scan code, and the extended flag the
+    /// rule of D17 gives it, once the main thread has filled the table (cut
+    /// C6, D6, D7, D17; scope A2, A4). The table is built in
+    /// `MainThread::new`, before its `installed` check, so what that call
+    /// returns does not matter. The Left arrow's flag is asserted outright:
+    /// Microsoft's list gives it the `0xE0` prefix, and the Windows build
+    /// this was measured on (10.0.26300) returns `0x4B` without one, for the
+    /// layouts `0x04090409` and `0x04190419` alike.
+    #[test]
+    fn every_key_record_carries_its_scan_code_and_the_extended_flag() {
+        let _ = MainThread::new();
+        let table = crate::platform::input::table();
+        let keyboard = |input: INPUT| -> KEYBDINPUT {
+            // SAFETY: every record `input_of` builds has
+            // `r#type: INPUT_KEYBOARD`, so `ki` is its initialised field.
+            unsafe { input.Anonymous.ki }
+        };
+
+        let down = keyboard(crate::platform::input::input_of(
+            crate::platform::input::Stroke::key_down(VK_LEFT),
+            table,
+        ));
+        assert_eq!(
+            down.wScan, 0x4B,
+            "the Left key-down's wScan is {}, expected 0x4B",
+            down.wScan
+        );
+        assert!(
+            down.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
+            "the Left key-down carries no extended flag"
+        );
+
+        let up = keyboard(crate::platform::input::input_of(
+            crate::platform::input::Stroke::key_up(VK_LEFT),
+            table,
+        ));
+        assert_eq!(
+            up.wScan, 0x4B,
+            "the Left key-up's wScan is {}, expected 0x4B",
+            up.wScan
+        );
+        assert!(
+            up.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
+            "the Left key-up carries no extended flag"
+        );
+        assert!(up.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0, "it is a key-up");
+
+        let rctrl = keyboard(crate::platform::input::input_of(
+            crate::platform::input::Stroke::key_down(VK_RCONTROL),
+            table,
+        ));
+        assert_eq!(
+            rctrl.wScan, 0x1D,
+            "the RCtrl key-down's wScan is {}, expected 0x1D",
+            rctrl.wScan
+        );
+        assert!(
+            rctrl.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
+            "the RCtrl key-down carries no extended flag"
+        );
+
+        let mask = keyboard(crate::platform::input::input_of(
+            crate::platform::input::Stroke::key_down(VIRTUAL_KEY(
+                crate::core::constants::MENU_MASK_VK,
+            )),
+            table,
+        ));
+        assert_eq!(mask.wScan, 0, "the mask key has no scan code");
+        assert!(
+            mask.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 == 0,
+            "the mask key carries an extended flag"
+        );
+    }
 
     /// An [`Env`] stopped at one instant with nothing held and no
     /// foreground window.

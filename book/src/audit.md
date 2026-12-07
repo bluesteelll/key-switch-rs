@@ -677,7 +677,7 @@ No creation flags are set and stdio is inherited, contrary to the doc comment an
 <a id="ks-36"></a>
 ### KS-36: `SendInput` events carry no scan code and no extended flag
 
-- **Status:** not independently verified. Open: [item 3.1](roadmap.md#31-single-input-module).
+- **Status:** not independently verified. **Partly fixed** (roadmap item 3.1): every synthesized key press carries the scan code the OS gives the key, and `KEYEVENTF_EXTENDEDKEY` for every key on Microsoft's extended-key list, whether or not the OS gives that key's code the `0xE0` prefix; Print Screen, Pause and NumLock get no flag, and the app-level half - RDP, VM, games, AltGr - is not verified.
 - **Location:** [src/core/windows_actions.rs:155-157](https://github.com/bluesteelll/key-switch-rs/blob/7cb3521/src/core/windows_actions.rs#L155-L157), [src/data/sequence.rs:241-254](https://github.com/bluesteelll/key-switch-rs/blob/7cb3521/src/data/sequence.rs#L241-L254), [src/system/system_function.rs:121-147](https://github.com/bluesteelll/key-switch-rs/blob/7cb3521/src/system/system_function.rs#L121-L147)
 
 All three virtual-key `SendInput` builders send `wScan: 0` and never set `KEYEVENTF_EXTENDEDKEY`, including for arrows, Home, End, Page Up, Page Down, Insert, Delete, right Ctrl, right Alt, NumLock and media keys. Programs that read scan codes, such as RDP and VM clients or raw-input games, get no scan code or treat the key as its numpad or left-hand twin: `PressKey("Up")` sent into an RDP window can arrive as numpad 8 with NumLock on, and `PressKey("RAlt")` behaves as left Alt, not AltGr.

@@ -5,11 +5,9 @@ use windows::{
     core::*,
 };
 
-use crate::core::constants::injected_sentinel;
 use crate::data::key_combination::KeyCombination;
 use crate::data::paste::PasteSpec;
 use crate::data::sequence::SequenceStep;
-use crate::logging::counters::{self, Counter};
 use crate::system::system_function::SystemFunction;
 
 // `Debug` is written out below, so that the text of a `Text` or a `Paste`
@@ -190,6 +188,21 @@ pub enum FastAction {
 }
 
 impl FastAction {
+    /// The key this action presses, or `None` when it sends no key: what
+    /// `carry_out` adds to its batch. Every arm is spelled out, so a new
+    /// action does not compile until its place is decided.
+    pub(crate) fn strokes(&self) -> Option<VIRTUAL_KEY> {
+        match self {
+            FastAction::PressKey(vk) => Some(*vk),
+            FastAction::Media(key) => Some(key.as_vk()),
+            FastAction::ToggleCapsLock => SystemFunction::ToggleCapsLock.key(),
+            FastAction::SwitchLanguage
+            | FastAction::SwitchLanguageBackward
+            | FastAction::PostMessage { .. }
+            | FastAction::DoNothing => None,
+        }
+    }
+
     /// Runs the action on the calling thread. It can run on the hook
     /// thread at every auto-repeat, so a failure is only counted
     /// (`logging::counters`), never logged.
@@ -206,13 +219,17 @@ impl FastAction {
             FastAction::SwitchLanguage => SystemFunction::SwitchLanguage.execute(),
             FastAction::SwitchLanguageBackward => SystemFunction::SwitchLanguageBackward.execute(),
             FastAction::ToggleCapsLock => SystemFunction::ToggleCapsLock.execute(),
-            FastAction::PressKey(vk) => press_vk(vk),
+            FastAction::PressKey(vk) => {
+                crate::platform::input::send_press(vk);
+            }
             FastAction::PostMessage {
                 msg,
                 wparam,
                 lparam,
             } => crate::system::system_function::post_to_foreground(msg, wparam, lparam),
-            FastAction::Media(key) => press_vk(key.as_vk()),
+            FastAction::Media(key) => {
+                crate::platform::input::send_press(key.as_vk());
+            }
             FastAction::DoNothing => {}
         }
     }
@@ -308,47 +325,6 @@ impl BindAction {
     }
 }
 
-/// Synthesize a single key press (down + up), for `PressKey` and
-/// `Media(...)`. It runs on the hook thread at every auto-repeat, so a short
-/// count is only counted (`key_press_short`), never logged.
-// Under test `FastAction::run`, its only caller, only records.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn press_vk(vk: VIRTUAL_KEY) {
-    let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: KEYBD_EVENT_FLAGS(0),
-                    time: 0,
-                    dwExtraInfo: injected_sentinel(),
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: injected_sentinel(),
-                },
-            },
-        },
-    ];
-
-    // SAFETY: inputs is a valid stack array; SendInput reads via the size
-    // we pass as cbSize.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        counters::bump(Counter::KeyPressShort);
-    }
-}
-
 pub(crate) fn launch_process(exe: &str, args: &[String]) {
     // `Command::spawn()` on Windows produces a child detached from this
     // process's lifetime — closing the daemon does not kill launched apps.
@@ -423,6 +399,42 @@ mod tests {
     use super::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_BACK;
     use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NULL};
+
+    /// Every fast action and every system function says which key it presses
+    /// (cut D9): `carry_out` batches on that answer without running anything.
+    #[test]
+    fn every_action_says_which_key_it_presses() {
+        let fast = [
+            (FastAction::PressKey(VK_LEFT), Some(VK_LEFT)),
+            (FastAction::Media(MediaKey::VolumeUp), Some(VK_VOLUME_UP)),
+            (FastAction::ToggleCapsLock, Some(VK_CAPITAL)),
+            (FastAction::SwitchLanguage, None),
+            (FastAction::SwitchLanguageBackward, None),
+            (
+                FastAction::PostMessage {
+                    msg: WM_NULL,
+                    wparam: 0,
+                    lparam: 0,
+                },
+                None,
+            ),
+            (FastAction::DoNothing, None),
+        ];
+        for (action, expected) in fast {
+            assert_eq!(action.strokes(), expected, "{action:?}");
+        }
+        let system = [
+            (SystemFunction::SwitchLanguage, None),
+            (SystemFunction::SwitchLanguageBackward, None),
+            (SystemFunction::LockWorkstation, None),
+            (SystemFunction::ShowDesktop, None),
+            (SystemFunction::TaskManager, None),
+            (SystemFunction::ToggleCapsLock, Some(VK_CAPITAL)),
+        ];
+        for (function, expected) in system {
+            assert_eq!(function.key(), expected, "{function:?}");
+        }
+    }
 
     #[test]
     fn only_press_key_volume_up_and_volume_down_repeat_by_default() {

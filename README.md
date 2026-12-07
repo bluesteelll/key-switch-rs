@@ -89,6 +89,7 @@ key-switch-rs/
     │   ├── desktop.rs          - whether this desktop has keyboard input (UOI_IO)
     │   ├── focus.rs            - the dialog class and a thread's focus window: where SwitchLanguage posts in a dialog
     │   ├── foreground.rs       - the foreground window for when: executable cached per window, title read live
+    │   ├── input.rs            - the one input module: builds and sends every synthesized key record, with its scan code
     │   ├── message_loop.rs     - the one wait and the one pump the main loop and the action executor share
     │   ├── priority.rs         - THREAD_PRIORITY_HIGHEST for the main thread while it runs its loop
     │   └── timers.rs           - high-resolution waitable timer: the executor's Delay and the gesture timers
@@ -154,7 +155,7 @@ Windows API wrapper:
 
 - The adapter between Win32 and the decision core in `src/engine`: translates each `WH_KEYBOARD_LL` event into an `engine::KeyEvent`, asks `Engine::on_key` for a `Decision` on the main thread's state, hands the timers it asks for to the main thread's gesture timers, and carries it out (sends the menu mask key if asked, runs the fast actions and queues the slow ones, then swallows or passes the event). It decides nothing itself
 - Runs only the fast actions itself, before it returns: `PressKey`, `Media`, `ToggleCapsLock`, `SwitchLanguage`, `SwitchLanguageBackward`, `PostMessage`, so their output stays in order with the keys typed after them. `Launch`, `OpenUrl`, `Text`, `Paste` and `Sequence` go to the action executor without waiting (KS-08)
-- Sends the menu mask key, virtual-key code 0xE8 down and up with the sentinel, before it returns when the decision asks for it: the event is swallowed while Windows has Win or Alt down, so the Win or Alt release opens neither Start nor the menu bar (KS-12)
+- Sends the menu mask key, virtual-key code 0xE8 down and up with the sentinel, before it returns when the decision asks for it: the event is swallowed while Windows has Win or Alt down, so the Win or Alt release opens neither Start nor the menu bar (KS-12). The mask strokes share one `SendInput` call with the first key press of the same decision; a decision without a key press sends them alone
 - While remapping is off (`swch off`), passes every event straight to `CallNextHookEx` without reading it
 - Answers the engine's `Env`: `GetAsyncKeyState` for the main thread's read of the modifiers between key events (roadmap item 2.5), which repairs state lost while a higher-integrity window (Task Manager, UAC consent, lock screen, etc.) had focus, at a key event for each modifier held for the daemon, and for the key of a key-up it would swallow; the foreground window's executable for `when:` from the main thread's per-window cache, with no Win32 call; its title read live, only when a title condition asks, and never for a window of the daemon's own process
 - Hands each foreground change to the main thread's cache, which reads the new window's executable name there, outside the keyboard callback (roadmap item 2.3)
@@ -376,11 +377,11 @@ binding that duplicates one above it (see [Errors](#errors)).
 | `SwitchLanguage`                     | Switch to the next keyboard layout                                       |
 | `SwitchLanguageBackward`             | Switch to the previous layout                                            |
 | `ToggleCapsLock`                     | Toggle CapsLock state                                                    |
-| `PressKey("<name>")`                 | Synthesize a key press via `SendInput`                                   |
+| `PressKey("<name>")`                 | Synthesize a key press via `SendInput`, with the key's scan code and extended-key flag |
 | `PostMessage(msg: ..., wparam: ..., lparam: ...)` | `PostMessage` to the foreground window; `WM_INPUTLANGCHANGEREQUEST` in a dialog box goes to its focused control, as `SwitchLanguage` does |
 | `Launch(exe: "<path>", args: [...])` | Spawn a process. `args` defaults to `[]`. Until roadmap item 3.3 the program gets the daemon's administrator rights (release build) and, for a console program, its console (KS-09, KS-34). |
 | `OpenUrl("<url-or-path>")`           | Hand to OS default handler via `ShellExecuteW`. Works for URLs, `mailto:`, file paths, even .exe. |
-| `Text("<string>")`                   | Type the string at once, as the `Text` macro step does: one `SendInput` batch with `KEYEVENTF_UNICODE`, layout-independent, on the action executor. Once per press unless `repeat: true`. `Text("")` is a load error. Held modifiers combine with it until roadmap item 3.1 (KS-19); very long texts can lose characters in some applications. |
+| `Text("<string>")`                   | Type the string at once, as the `Text` macro step does: one `SendInput` batch with `KEYEVENTF_UNICODE`, layout-independent, on the action executor. Once per press unless `repeat: true`. `Text("")` is a load error. `\n`, `\r` and `\r\n` press Enter and `\t` presses Tab, since roadmap item 3.1 (known issue 34). Held modifiers combine with it until roadmap item 3.1 (KS-19); very long texts can lose characters in some applications. |
 | `Paste("<string>")`                  | Put the string on the clipboard, send `Ctrl+V` (`keys:` sets another keystroke, such as `"Shift+Insert"`) and put the previous clipboard content back `restore_delay` ms later (default 500, 50 to 5000), later while the target window's thread does not answer, at most 5 s after the keystroke. That check cannot see a busy browser or Electron page: give such windows a longer `restore_delay` with `when:`. Named form: `Paste(text: "...", keys: "Shift+Insert", restore_delay: 800)`. The text stays out of the clipboard history; content a password manager marked private is cleared, not put back; a copy made meanwhile is kept. Waits until no modifier is held (at most 3 s, then it is skipped). One paste at a time. `Paste("")` is a load error. |
 | `Media(<key>)`                       | Synthesize a media/volume key. `<key>` is one of `PlayPause`, `Stop`, `Next`, `Previous`, `VolumeUp`, `VolumeDown`, `VolumeMute`. |
 | `Sequence([...])`                    | Chain multiple steps (text, key presses, delays, window ops) — see below |
@@ -622,7 +623,7 @@ Nine step variants:
 | Step                  | Effect                                                                                                       |
 | --------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `Delay(<ms>)`         | Wait `<ms>` milliseconds on the action executor's high-resolution timer, which ends the wait within about 1 ms of its time and never before. Blocks neither the hook nor other actions and macros; `swch off`, a reload or exit cut it short. |
-| `Text("<string>")`    | Type the string via `SendInput` with `KEYEVENTF_UNICODE`. Layout-independent; emoji and surrogate pairs work (also an action: `Text("...")`). |
+| `Text("<string>")`    | Type the string via `SendInput` with `KEYEVENTF_UNICODE`. Layout-independent; emoji and surrogate pairs work; `\n`, `\r` and `\r\n` press Enter and `\t` presses Tab (also an action: `Text("...")`). |
 | `Paste("<string>")`   | Paste the string through the clipboard and put the clipboard back (same as the top-level action, both forms). |
 | `Key("<name>")`       | Synthesize a single key press (down + up). Same name syntax as `keys`.                                       |
 | `Combo("<combo>")`    | Synthesize a chord: modifiers down → payload keys → reverse-order release. `"Ctrl+S"`, `"Alt+F4"`, etc.      |
@@ -977,7 +978,7 @@ elevated without a prompt; `swch` then talks to it normally.
 
 ## Implementation Features
 
-- **Native APIs first**: language switching, window operations and messages use Win32 calls; key output (`ToggleCapsLock`, `PressKey`, `Media`, macro `Text`/`Key`/`Combo`) is synthesized with `SendInput`; `Paste` goes through the clipboard (`OpenClipboard`, `SetClipboardData`) and one `SendInput` keystroke
+- **Native APIs first**: language switching, window operations and messages use Win32 calls; key output (`ToggleCapsLock`, `PressKey`, `Media`, macro `Text`/`Key`/`Combo`) is synthesized with `SendInput` through the one input module `src/platform/input.rs`, every key record with its scan code and extended-key flag; `Paste` goes through the clipboard (`OpenClipboard`, `SetClipboardData`) and one `SendInput` keystroke
 - **Global hook**: uses `WH_KEYBOARD_LL` to intercept all system keyboard events
 - **Exact, sided modifiers**: a binding fires only with exactly its own modifiers held (`allow_extra_modifiers: true` relaxes that per binding); `Shift` matches either Shift key and `LShift` only the left one, and the same for Ctrl, Alt and Win; a sequence step follows the same rule on its own key, a chord ignores the modifiers held
 - **Block default behavior**: configurable blocking of standard key actions, for every trigger; a `Tap`, `Hold` or `DoubleTap` on modifiers alone lets them through by default

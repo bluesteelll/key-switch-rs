@@ -25,10 +25,9 @@ const SLOTS: usize = 15;
 /// A condition that is counted instead of logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counter {
-    /// `SendInput` inserted fewer than the two events of the menu mask key.
+    /// A batch that carried the menu mask key was not inserted whole.
     MenuMaskShort,
-    /// `SendInput` inserted fewer than the two events of a `PressKey`,
-    /// `Media` or `ToggleCapsLock` key press.
+    /// A batch that carried a key press was not inserted whole.
     KeyPressShort,
     /// A Hold whose gesture timer could not be set on the main thread never
     /// fired. A Tap that waits for its DoubleTap window and whose timer could

@@ -11,12 +11,14 @@
 //! of a window's thread, where a language request goes in a dialog (owner
 //! report 2026-10-30). `clipboard` is the port of the clipboard calls of the
 //! `Paste` action, which the action executor makes, compiled out of the tests
-//! (owner request 2026-10-30).
+//! (owner request 2026-10-30). `input` builds and sends every key record
+//! the daemon synthesizes (roadmap item 3.1).
 
 pub mod clipboard;
 pub mod desktop;
 pub mod focus;
 pub mod foreground;
+pub mod input;
 pub mod message_loop;
 pub mod priority;
 pub mod timers;

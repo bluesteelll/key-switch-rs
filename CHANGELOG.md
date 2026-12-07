@@ -13,6 +13,12 @@ minor version; such entries sit under **Changed** and start with
 
 ### Added
 
+- Bench rows R21v (one `MapVirtualKeyW` call, a probe) and R22 (`carry_out`
+  of a masked `PressKey(Left)` decision) of roadmap item 3.1.
+
+- Bench row R21 (the build of the masked `PressKey(Left)` batch through
+  `input::build_records`, with no `SendInput`) of roadmap item 3.1.
+
 - CI on `windows-latest` for every push and pull request
   (`.github/workflows/ci.yml`):
   - `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`,
@@ -357,6 +363,23 @@ minor version; such entries sit under **Changed** and start with
   too.
 
 ### Changed
+
+- The menu mask key is sent in the same `SendInput` as the first
+  key-injecting action of its decision (roadmap item 3.1, KS-12);
+  `menu_mask_short` and `key_press_short` count a batch that was not
+  inserted whole.
+
+- One module builds and sends every key record, and `SendInput(` occurs on
+  one line of `src` outside tests (roadmap item 3.1, KS-36).
+
+- Every synthesized key press carries the scan code the OS gives the key and
+  `KEYEVENTF_EXTENDEDKEY` for every key on Microsoft's extended-key list,
+  whether or not the OS gives that key's code the `0xE0` prefix (roadmap item
+  3.1, KS-36, known issue 38). The scan code comes from `MapVirtualKeyW` on the
+  daemon's keyboard layout at start-up; the flag follows Microsoft's documented
+  list, because the OS omits the prefix for the arrows, Home/End, Insert/Delete
+  and PageUp/PageDown on the Windows build this was measured on. Print Screen,
+  Pause and NumLock get no flag.
 
 - The `when:` condition of a `sequence` or `chord` binding is asked only
   once the key-down can change its shape (roadmap items 3.2 and 3.5): a
@@ -807,6 +830,9 @@ minor version; such entries sit under **Changed** and start with
   `logging::counters::tests::hook_late_alone_is_reported_at_info_and_with_another_count_at_warn`.
 
 ### Fixed
+
+- `Text` presses Enter for `\n`, `\r` and `\r\n` and Tab for `\t`
+  (roadmap item 3.1, known issue 34).
 
 - KS-15 (roadmap item 3.2): a sequence step counts only on a key-down of
   one of its own trigger keys. A step was a subset test over the keys
