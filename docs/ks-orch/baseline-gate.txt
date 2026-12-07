@@ -1,0 +1,18 @@
+Baseline gate on master 7b107c0 (C:\projects\switch-rs), run by the orchestrator on 2026-12-06.
+Toolchain: cargo 1.100.1 / rustc 1.100.1, x86_64-pc-windows-msvc (newer than the 1.99.1 of docs/HANDOFF.md).
+
+cargo fmt --check
+  clean (no output)
+
+cargo clippy --all-targets --locked -- -D warnings
+  Finished `dev` profile [unoptimized + debuginfo] target(s) in 50.85s
+  no warning, no error
+
+cargo test --locked
+  lib:        test result: ok. 1006 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 3.37s
+  ipc_roundtrip: test result: ok. 7 passed; 0 failed; 0 ignored; finished in 5.00s
+  (two empty result lines are the doc-test and unit placeholders of the other targets)
+  The flaky real-clock test core::executor::tests::a_delay_ends_within_a_few_ms_of_its_deadline passed in this run.
+
+Conclusion: the gate is GREEN on master with rustc 1.100.1; no pre-existing failure for a lane to carry.
+Baseline bench (P) is not part of this file: each lane runs its own parent/HEAD bench per CLAUDE.md.

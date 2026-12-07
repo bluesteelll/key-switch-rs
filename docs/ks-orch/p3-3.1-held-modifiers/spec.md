@@ -7,7 +7,12 @@ issues 30, 35, 68 and 75 (`book/src/config/known-issues.md:74`, :79, :136, :143)
 on the mask per event (roadmap :961-963). It builds on p3-3.1-input-module. Binding: lowest key-to-action latency; no key
 may ever stick; never prefer a stuck key over a lost one. The owner's answers to plan_draft.md section 5 Q1 (which held
 modifiers are released), Q2 (`PressKey("Ctrl+S")`), Q3 (known issue 66) and Q9 (AltGr matching) are relayed in the
-brief; items marked with them apply only as answered. Scope report: <orch>/phase-3/scope/3.1-input.md
+brief; items marked with them apply only as answered. **Q9 is answered yes** (owner, 2026-10-25,
+`docs/HANDOFF.md:188`): right Alt on an AltGr layout stops counting as Ctrl+Alt in Phase 3 (Breaking), so
+item 6 carries the matching change and new feature 2's AltGr line joins this lane. The deployment baseline
+(uiAccess, 2026-12-06, `docs/HANDOFF.md:186`) does not touch this lane: the daemon's integrity level changes,
+the engine's work does not; the lane's manual checks run against the debug build or the signed install, as the
+plan's manual-check protocol says (`<orch>/phase-3/uiaccess/plan_revision.md` section 1.9). Scope report: <orch>/phase-3/scope/3.1-input.md
 (sections 2, 4, 5, 8, 9 lane B).
 
 1. The engine adds to `Decision` (`src/engine/mod.rs:391-406`) the sided modifiers Windows has down when the decision's
@@ -59,8 +64,11 @@ brief; items marked with them apply only as answered. Scope report: <orch>/phase
 6. AltGr's fake left Ctrl: on a `KLLF_ALTGR` layout (`kbdru.dll`, the owner's Russian layout; keys.md section 6.6)
    right Alt arrives with a fake LCtrl (`KBDLLHOOKSTRUCT.scanCode` 0x21D). The release and restore must not leave
    Ctrl or Alt down when the user holds AltGr; the adapter may copy `scanCode` (one field, today it copies four,
-   `src/hook/keyboard_hook_callback.rs:425-430`). Matching is unchanged unless Q9 is yes, in which case new feature 2's
-   AltGr line joins: 'LCtrl (0x21D) down, RAlt down, Q down does not fire Ctrl+Alt+Q' (roadmap :836), **Breaking**.
+   `src/hook/keyboard_hook_callback.rs:425-430`). **Matching changes (owner Q9 = yes, Breaking):** right Alt on an AltGr
+   layout stops counting as Ctrl+Alt, so the engine's modifier set drops the fake LCtrl when the scan code says
+   AltGr, and 'LCtrl (0x21D) down, RAlt down, Q down does not fire Ctrl+Alt+Q' (roadmap :836) is a scenario of
+   **this** lane, not of new feature 2. The rest of the item is unchanged: the release and restore must not leave
+   Ctrl or Alt down when the user holds AltGr.
 7. The scenario harness (`src/engine/testing.rs:829-952`) applies each fired key action's batch to the modelled OS
    before the event itself, as Windows does (`src/hook/keyboard_hook_callback.rs:94-117`).
 8. Per-press mask (scope T7, Phase 1 follow-up roadmap :963): the mask follows AutoHotkey's rule, only while Windows has
@@ -77,7 +85,9 @@ brief; items marked with them apply only as answered. Scope report: <orch>/phase
 Acceptance:
 - Scenario: the Decision's held/release set (per Q1) is checked for `Alt+J -> PressKey("Left")`; an `LCtrl` `Hold(300)`
   -> Escape at the timer; an `LCtrl` `Tap(200)` -> Escape at the key-up; an `LShift` `DoubleTap` -> ToggleCapsLock at
-  the second key-down; the Ctrl+Shift waiting Tap at the C key-down (flips scenarios.rs:4654); a modifier with
+  the second key-down; the Ctrl+Shift waiting Tap at the C key-down (no assertion of
+  `a_waiting_tap_of_a_passing_ctrl_shift_double_tap_fires_with_ctrl_down_in_windows` changes - `scenarios.rs:5421`
+  on `a3eea5a`; its comment and known issue 68 do; ruled Q-A); a modifier with
   `block_default: true` (not in the set); a modifier found held by the main thread's read (in the set); under Q1 (b), an
   `allow_extra_modifiers` binding with Shift held keeps Shift.
 - Harness, over every scenario that fires a key action: each payload key-down meets no modifier down in the modelled
@@ -90,7 +100,8 @@ Acceptance:
   Ctrl+S; `ToggleCapsLock` and `Media` follow items 2 and 3.
 - Scenario: a physical LCtrl key-up decided before the daemon's restore of LCtrl leaves LCtrl up in Windows (item 5).
 - Scenario: the AltGr fake LCtrl (scan 0x21D) with RAlt held and a `PressKey` fired leaves the modelled Windows with
-  the same modifiers after the batch (item 6); with Q9 yes, the feature 2 line above.
+  the same modifiers after the batch (item 6); and, with Q9 yes as decided: on the AltGr layout 'LCtrl (0x21D)
+  down, RAlt down, Q down' does **not** fire the `Ctrl+Alt+Q` binding, while a real Ctrl+Alt+Q still does.
 - Unit: the executor's held-set function, with a fake key reader.
 - Unit (lane feat-text-action's note to item 4): through the `Text` action's entry with a fake key reader holding
   {LCtrl, LAlt}, the batch is what item 2's builder makes of that release set and the Unicode records (the E8 before the
@@ -127,7 +138,7 @@ Fixed: known issues 30, 35 and 68 (and 66 if Q3); rewrite the 1.3 entry at CHANG
 README (:324-332, :533-535, the `PressKey` and `Combo` rows :367, :612, Known Limitations); `default_config.ron` (:27,
 :250-253); `actions.md` section 13.1 (:62) and the `Combo` note (:374-376); `keys.md` section 6.8 (:229);
 `triggers-conditions.md` sections 11.6 and 11.8 (:141); `known-issues.md` rows 30, 35, 68, 75 (and 66), plus a row for
-each declared residual (AltGr if Q9 is no, the scan code under the daemon thread's layout, CapsLock with the Shift
+each declared residual (the scan code under the daemon thread's layout, CapsLock with the Shift
 setting if not closed, the restore race if not closed); `errors.md` if a counter changes. Book-sync list in impl.md with
 file:line: roadmap 3.1 status, the Follow-ups rows, 'Known issues until Phases 2 and 3' (:423, :425), Phase 1 manual
 check 10's expected result, a 3.1 row in 'Planned changes to the config.ron syntax'; audit KS-19 status and KS-12's

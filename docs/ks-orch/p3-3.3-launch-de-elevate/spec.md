@@ -2,97 +2,42 @@
 
 Branch: fix/launch-de-elevate
 
-Roadmap item 3.3 (book/src/roadmap.md '`Launch` and `OpenUrl` without elevation', :698-706 at 252daef; syntax plan :871;
-'Nothing runs silently as administrator when Explorer is unavailable', :935). Binding: the owner's answers to plan_draft.md
-section 5 Q4 (uiAccess, roadmap open question 3), Q5 (what `elevated: true` does), Q6 (`OpenUrl` and `elevated`) and Q7
-(the default working directory), relayed in the brief; the latency decision: no new per-event work on the key path, and a
-`Launch`/`OpenUrl` fire must not allocate more on the hook path than today. Scope report:
-<orch>/phase-3/scope/3.3-launch.md (sections 1-9).
+**Rewritten on 2026-12-06** against the uiAccess deployment baseline (plan_revision sections 1.2, 1.8 and 2, lane 9 of 13). The previous text of this spec assumed an **elevated** daemon and an acceptance of "`Medium Mandatory Level`"; both are now wrong. Every line reference below is re-located on master `7b107c0` (the previous ones were pinned at `252daef`).
 
-Before the cut: the researcher writes <orch>/p3-3.3-launch-de-elevate/research.md (the scoping round's
-research-3.3.md was never written). Questions, each with primary sources (Microsoft Learn, The Old New Thing, e.g.
-https://devblogs.microsoft.com/oldnewthing/20131118-00/?p=2643): how `IShellDispatch2::ShellExecute` reports a missing
-program and whether it returns before the child starts; the child's working directory and environment when `vDir` is
-empty; the `runas` verb through Explorer; `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` as the
-alternative (handles, errors, PID); the uiAccess flag and child tokens; prior art (AutoHotkey `Run`, PowerToys).
+Roadmap item 3.3 (book/src/roadmap.md '`Launch` and `OpenUrl` without elevation', :733-741 at 7b107c0; "Nothing runs silently as administrator when Explorer is unavailable", :973; open question 3, :980 - **decided**: uiAccess). Binding: the owner's answers of 2026-10-25 (`docs/HANDOFF.md:186-187`): the deployment is uiAccess; `Launch(elevated: true)` shows a UAC prompt (`runas`); `elevated:` exists on `Launch` only, not on `OpenUrl`; without `cwd:` a program starts in the user's profile folder. The uiAccess facts: `<orch>/phase-3/uiaccess/research.md` sections 2.1, 3 and 4.2 (the daemon is at **High integrity (0x3000)** with the caller's **filtered, non-administrator** token and no consent prompt; `ShellExecuteEx` with "runas" from such a process gives a fully elevated child after a consent prompt). Evidence: `<orch>/phase-3/uiaccess/impact.md` sections 1.9, 3.1 and 3.6. Scope report: `<orch>/phase-3/scope/3.3-launch.md` (sections 1-9; **its line numbers are stale** - it was pinned at `252daef`, e.g. `launch_process` moved from `:312-326` to `src/core/windows_actions.rs:352-366`).
 
-1. A new `src/platform/launch.rs` starts programs at the shell's integrity level. Route: the roadmap's Explorer chain
-   (`IShellWindows::FindWindowSW(SWC_DESKTOP)`, `IShellBrowser`, `IShellView`, `IShellFolderViewDual`,
-   `IShellDispatch2::ShellExecute`) on the executor's STA (`src/core/executor/mod.rs:377-392`), unless the research
-   finds a blocker; the cut decides (scope fork T1) and says how a missing program is reported. It is called only on the
-   executor thread, from `Win32Runner::action` (`src/core/executor/mod.rs:126-148`) and `sequence::run_step`
-   (`src/data/sequence.rs:113-114`), and replaces `launch_process` and `shell_open` (`src/core/windows_actions.rs:312-351`).
-   One route for elevated and non-elevated daemons, so the debug build exercises it (scope T5). Without Explorer the
-   action is refused with one `[ERROR]` line and nothing runs (roadmap :935; no fallback).
-2. `Launch` gains `cwd:` (absolute; a relative one is a load error naming the field; not checked for existence, as `exe`
-   is not) and `elevated:` (default `false`; Q5 decides what `true` does), as an action and as a macro step:
-   `src/config/schema.rs:193-198`, :242-246; `src/config/loader.rs:716-721`, :765-770. Without `cwd:` the child starts in
-   Q7's folder. `OpenUrl` changes only if Q6 is yes (a RON newtype, schema.rs:199-201, :247, needs a second accepted
-   form). Variant shape: `src/core/windows_actions.rs:35-42`, `PartialEq` :108, `Display` :364-370;
-   `src/data/sequence.rs:52-53`, `Display` :91-97 (R6). The launch payload sits behind an `Arc`, so the engine's clones
-   (`src/engine/mod.rs:846`, `gestures.rs:217-226`, `chords.rs:121`, `sequences.rs:119`, :128) do not allocate; it must
-   not change the type of `Decision.fire` (`src/engine/mod.rs:396`), which p3-3.4-zero-alloc owns.
-3. Console and inheritance (KS-34): a console program gets its own console; the child inherits neither the daemon's
-   console, working directory nor handles; the single-instance mutex and the pipe stay non-inheritable
-   (`src/system/single_instance.rs:46-50`). If Q5 keeps a direct elevated spawn, it uses `CREATE_NEW_CONSOLE`, null
-   stdio and `current_dir`, and no daemon handle becomes inheritable.
-4. `Cargo.toml:41-59` gains the `windows` features `Win32_System_Ole` and `Win32_System_Variant` (named by the roadmap,
-   :704; `IShellWindows::FindWindowSW` needs both in windows 0.62.2). No new dependency.
-5. Follow-up 'a step that blocks inside Windows holds up the executor' (roadmap :980): measure how long one launch holds
-   the executor (row R25, manual M6) and state it in the CHANGELOG and actions.md section 13.1 (:51). A separate
-   launcher thread is the architect's fork; if the cut does not take it, it names the row's new home.
+**The baseline has changed, and it changes the acceptance.** The daemon is no longer an administrator: it is a uiAccess process with the caller's filtered token. A child it starts inherits that token, so the child is at **High integrity and is not elevated**. The roadmap's acceptance "reports `Medium Mandatory Level`" is true of every process and witnesses nothing; the new witnesses are the child's integrity level **and** the absence of an enabled Administrators group, the separate console, the working directory, the `elevated: true` prompt and the Explorer's absence.
 
-   Note (lane feat-clipboard-paste, merged before Phase 3): the executor runs jobs in firing order behind a `Paste`
-   that waits (for released modifiers, a busy clipboard or the restore of the paste before it): the jobs fired after
-   it are held (`Runs::held` and the head rule, `src/core/executor/runs.rs`; known issue 97). A launcher thread keeps
-   that order: a `Launch` fired after a waiting `Paste` starts after it, never before, or its window can take the
-   foreground the paste checks before its keystroke, and the paste is skipped. A `Launch` that blocks the executor
-   while the paste session's window owns the clipboard can also hold up another program's copy (known issue 95,
-   not verified); a launcher thread would take that wait off the executor.
-6. Docs of the trust boundary (scope F-i): after this lane a plain `Launch` runs at medium integrity, but whoever can
-   write `config.ron` still reaches elevated code through `elevated: true` (if Q5 is silent) and through `Sequence`
-   input typed into elevated windows (from code reading). Say that the risk narrows and does not close
-   (build-and-run.md :311-314 at the book sync); record a follow-up for item 4.4, which moves the config to a folder
-   that medium-integrity code can write.
+1. A new `src/platform/launch.rs` starts programs through the shell, at the daemon's own level. Route: the roadmap's Explorer chain (`IShellWindows::FindWindowSW(SWC_DESKTOP)`, `IShellBrowser`, `IShellView`, `IShellFolderViewDual`, `IShellDispatch2::ShellExecute`) on the executor's STA (`src/core/executor/mod.rs:413`, the `CoInitializeEx(COINIT_APARTMENTTHREADED)` in `enter_sta`), unless the research finds a blocker; the cut decides the scope fork T1 and says how a missing program is reported. It is called only on the executor thread, from `Win32Runner::action` (`src/core/executor/mod.rs:146`) and `sequence::run_step` (`src/data/sequence.rs:115`, the step arms at `:128-129`), and replaces `launch_process` and `shell_open` (`src/core/windows_actions.rs:352-366`, `:368-390`). **One case, not two**: the old "one route for elevated and non-elevated daemons, so the debug build exercises it" fork (scope T5) collapses - the daemon is a uiAccess process and a debug build is a medium one, and both take the same route. Without Explorer the action is refused with one `[ERROR]` line and nothing runs (roadmap :973; no fallback).
+2. `Launch` gains `cwd:` (absolute; a relative one is a load error naming the field; not checked for existence, as `exe` is not) and `elevated:` (default `false`; `true` means the "runas" verb through the shell, i.e. a **UAC prompt** and a fully elevated child), as an action and as a macro step: `src/config/schema.rs:196-204` (the action variants), `:378-383` (the step variants), `src/config/loader.rs:723`, `:728`, `:799`, `:804` (the raw-to-typed mapping). Without `cwd:` the child starts in the user's profile folder (the owner's answer). `OpenUrl` changes only if `elevated:` is added there - it is **not** (the owner's answer), so `OpenUrl` stays a RON newtype (`src/config/schema.rs:204`, `:383`). Variant shape: `src/core/windows_actions.rs:39-46`, `PartialEq` `:159-160`, `Debug` `:86-91`, `Display` `:404-411`; `src/data/sequence.rs:61-66`, `Display` `:101-108`. The launch payload sits behind an `Arc`, so the engine's clones (`src/engine/mod.rs:391`, `:396`; `src/engine/gestures.rs:217-226`) do not allocate; it must not change the type of `Decision.fire` (`src/engine/mod.rs:396`), which p3-3.4-zero-alloc owns.
+3. Console and inheritance (KS-34): a console program gets its own console; the child inherits neither the daemon's console, working directory nor handles; the single-instance mutex and the pipe stay non-inheritable (`src/system/single_instance.rs:38-50`). The `elevated: true` path uses `ShellExecuteEx` with the **"runas" verb** - not `CreateProcess` with a token and not a direct spawn - because a medium (filtered) process cannot produce an elevated child itself without the shell's consent prompt. **This lane re-opens the deployment lane's scan test** (p3-deploy-manifest, item 5): the `"runas"` literal is now allowed in exactly one place, `src/platform/launch.rs`, and the scan test's allowlist is updated in the same commit.
+4. `Cargo.toml:41-59` gains the `windows` features `Win32_System_Ole` and `Win32_System_Variant` (named by the roadmap, :739; `IShellWindows::FindWindowSW` needs both in windows 0.62.2). `Win32_System_Com` is already enabled. No new dependency.
+5. Follow-up "a step that blocks inside Windows holds up the executor" (roadmap :1013): measure how long one launch holds the executor (bench row R25, manual check M6) and state it in the CHANGELOG and `book/src/config/actions.md` section 13.1. A separate launcher thread is the architect's fork; if the cut does not take it, it names the row's new home.
+
+   Note (lane feat-clipboard-paste, merged before Phase 3): the executor runs jobs in firing order behind a `Paste` that waits (for released modifiers, a busy clipboard or the restore of the paste before it): the jobs fired after it are held (`Runs::held` and the head rule, `src/core/executor/runs.rs`; known issue 97). A launcher thread keeps that order: a `Launch` fired after a waiting `Paste` starts after it, never before, or its window can take the foreground the paste checks before its keystroke, and the paste is skipped. A `Launch` that blocks the executor while the paste session's window owns the clipboard can also hold up another program's copy (known issue 95, not verified); a launcher thread would take that wait off the executor.
+6. Docs of the trust boundary (scope F-i), rewritten for the uiAccess baseline: the daemon has **no administrator rights** any more (the deployment took them away), so a plain `Launch` child is not an administrator program - that half of KS-09 is closed by the deployment. But the daemon is a **uiAccess** process: it keeps the reach into elevated windows, and whoever can write `config.ron` can therefore still drive a program that types into elevated windows. Whether a `Launch` child inherits the UI Access flag is **UNVERIFIED** (research.md section 3), so the wording holds either way: the risk **narrows** (no administrator token) and does **not close** (elevated-window input, and `elevated: true`, which still reaches full administrator rights after a consent prompt). The config now lives in `%APPDATA%\key-switch-rs\config.ron` (roadmap 4.4, already done by the lane before this one), so the set of programs that can write it is "the user's own programs" rather than "the administrators". Record the residual as a known issue, and the `elevated: true` reach as a second one.
 
 Acceptance:
-- Loader unit: `cwd` and `elevated` parse as action and as step; the defaults hold; a relative `cwd` is a load error
-  that names the field; the `cwd` row of `unknown_fields_are_errors_that_name_the_field` (`loader.rs:1553-1555`) is
-  replaced by another misspelling.
-- Unit: the route decision is a pure table (elevated wanted, daemon elevated, Explorer found -> Explorer open /
-  Explorer `runas` / direct spawn / refuse); the command line built from `args` round-trips through
-  `CommandLineToArgvW` (parse only) for spaces, quotes, trailing backslashes and empty args; the `Display` arms (R6).
+- Loader unit: `cwd` and `elevated` parse as action and as step; the defaults hold; a relative `cwd` is a load error that names the field; the `cwd` row of `unknown_fields_are_errors_that_name_the_field` (`src/config/loader.rs:1589`) is replaced by another misspelling.
+- Unit: the route decision is a pure table (elevated wanted, Explorer found -> Explorer open / Explorer `runas` / refuse); the command line built from `args` round-trips through `CommandLineToArgvW` (parse only) for spaces, quotes, trailing backslashes and empty args; the `Display` arms (`src/core/windows_actions.rs:404-411`, `src/data/sequence.rs:101-108`).
 - Unit: cloning a `BindAction::Launch` shares its payload (`Arc::ptr_eq`).
-- Unit: the executor's FakeRunner tests stay green, and the Launch test (`src/core/executor/runs.rs:531-547`) shows
-  `cwd` and `elevated` in its text. `held_launch_and_sequence_hotkeys_fire_once_per_press` (scenarios.rs:2899-2902)
-  stays green after the helper update.
-- Unit (scan): outside tests, `Command::new` and `ShellExecuteW` occur only in `src/platform/launch.rs` (if a direct
-  spawn stays), `src/bin/swch.rs` and the unreachable `src/system/system_function.rs` (new feature 1).
-- Bench (counted apart): R24, the F13 `Launch(exe, 3 args, cwd)` key-down through the callback with a FakeRunner
-  executor attached: H p50 <= P p50; R25, the Explorer lookup chain without `ShellExecute` and without starting a
-  process (evidence, interactive desktop needed); R1-R18 and the R19 family do not regress.
-- Manual (owner, later batch): M1 `Launch(exe: "cmd.exe", args: ["/k", "whoami /groups"])` from the release daemon opens
-  its own console and reports `Medium Mandatory Level`, in Q7's folder; M2 `OpenUrl("https://example.com")` with no
-  browser running starts it not elevated (Task Manager, Details, Elevated = No); M3 `elevated: true` reports
-  `High Mandatory Level` (after a UAC prompt if Q5 = prompt); M4 `cwd:` is honoured; M5 with Explorer stopped the
-  action is refused and logged, and works after Explorer restarts; M6 the executor block of one launch (F13 `Launch`
-  notepad, then within 100 ms F16 `Sequence([Text("x")])`; note when `x` appears); M7 `Launch(exe: "regedit.exe")`
-  without `elevated` shows a UAC prompt; M8 a debug daemon behaves as M1.
+- Unit: the executor's FakeRunner tests stay green, and the Launch test shows `cwd` and `elevated` in its text. `held_launch_and_sequence_hotkeys_fire_once_per_press` stays green after the helper update.
+- Unit (scan): outside tests, `Command::new` and `ShellExecuteW` occur only in `src/platform/launch.rs` (the direct spawn, if it stays), `src/bin/swch.rs` and the unreachable `src/system/system_function.rs` (new feature 1). The `"runas"` literal occurs only in `src/platform/launch.rs` (the deployment lane's scan test, updated here).
+- Bench (counted apart): R24, the F13 `Launch(exe, 3 args, cwd)` key-down through the callback with a FakeRunner executor attached: H p50 <= P p50; R25, the Explorer lookup chain without `ShellExecute` and without starting a process (evidence, interactive desktop needed); R1-R18 and the R19 family do not regress.
+- Manual (owner, later batch):
+  - **M1** `Launch(exe: "cmd.exe", args: ["/k", "whoami /groups"])` from the release daemon opens **its own console** and reports **High Mandatory Level with no enabled Administrators group** (the filtered token it inherits); the exact `whoami /groups` text is the owner's observation.
+  - **M2** `OpenUrl("https://example.com")` with no browser running starts it not elevated (Task Manager, Details, Elevated = No).
+  - **M3** `elevated: true` shows a **UAC prompt** and reports an elevated child (High Mandatory Level **with** the Administrators group enabled).
+  - **M4** `cwd:` is honoured; without `cwd:` the child starts in the user's profile folder.
+  - **M5** with Explorer stopped the action is refused and logged, and works after Explorer restarts.
+  - **M6** the executor block of one launch (F13 `Launch` notepad, then within 100 ms F16 `Sequence([Text("x")])`; note when `x` appears).
+  - **M7** `Launch(exe: "regedit.exe")` without `elevated` shows a UAC prompt (regedit demands elevation on its own).
+  - **M8** a **debug** daemon behaves as M1 but at Medium (it has no uiAccess manifest): the child reports Medium Mandatory Level and no Administrators group.
+  - **M9** (evidence, not a gate): does a `Launch` child inherit the UI Access flag - can it type into an elevated window? This is the UNVERIFIED item of research.md section 3 and it decides the trust-boundary wording of item 6.
 - Gate green.
 
-Latency: no change to per-event work, locks, Win32 calls, timers or wake-ups on the key path; the firing thread still
-makes no Win32 call for `Launch`/`OpenUrl` (`TargetWindow::for_action` returns `NONE`, executor/mod.rs:93-99). A fire
-allocates nothing for its payload (today 2 + n allocations for a `Launch` with n args, 1 for `OpenUrl`). Executor side:
-the cross-process COM calls to Explorer per launch, measured by R25 and declared; `swch exit` stays bounded by
-`STOP_TIMEOUT` (executor/mod.rs:66).
+Latency: no change to per-event work, locks, Win32 calls, timers or wake-ups on the key path; the firing thread still makes no Win32 call for `Launch`/`OpenUrl` (`TargetWindow::for_action` returns `NONE`, `src/core/executor/mod.rs:108`). A fire allocates nothing for its payload (today 2 + n allocations for a `Launch` with n args, 1 for `OpenUrl`). Executor side: the cross-process COM calls to Explorer per launch, measured by R25 and declared; `swch exit` stays bounded by `STOP_TIMEOUT` (`src/core/executor/mod.rs:80`). The `Arc` payload means the engine's clones allocate nothing.
 
-Docs: CHANGELOG `[Unreleased]`: Fixed (KS-09, KS-34; roadmap 3.3); Added (`cwd`, `elevated`); Changed, **Breaking:**
-children run at medium integrity, a console child gets its own console, the default working directory, the child takes
-Explorer's environment and lookup, std's `.bat` argument check is gone, an admin-manifest target prompts, error texts.
-README.md (:369-370, :614-615, :927-928; :1012-1015 if Q4 changes the deployment); `src/config/default_config.ron`
-(:95-100, :162-163, :265-268); `book/src/config/actions.md` sections 13.6 (:173-205), 13.7 (:207-229), 14.7
-(:379-381), 13.1 (:51); `structure.md:191-199` (a new unknown-field example); `errors.md` (:69, :85, :132, :195-198, the
-refusal line); `known-issues.md` rows 32-33 (:76-77); `example.md` (:98-101, :205-215, :235); every RON example through
-`cfgcheck`. Book-sync list in impl.md with file:line: architecture.md :573-575, :609; build-and-run.md :311-314 (item 6);
-the audit status lines of KS-09 and KS-34; roadmap 3.3 status, :422, :888, :918, :980 and open question 3 (:942);
-gaps.md :285, :302.
+Docs: CHANGELOG `[Unreleased]`: Fixed (KS-09's console half, KS-34; roadmap 3.3); Added (`cwd`, `elevated`); Changed, **Breaking:** children now run at the daemon's level (High integrity, **not** elevated) instead of as administrator; a console child gets its own console; the default working directory is the user's profile folder; the child takes Explorer's environment and lookup; an admin-manifest target prompts; the error texts. README.md (`:369-370`, `:614-615`, `:927-928`); `src/config/default_config.ron` (`:95-100`, `:162-163`, `:265-268`); `book/src/config/actions.md` sections 13.6 (`:173-205`), 13.7 (`:207-229`), 14.7 (`:379-381`), 13.1 (`:51`); `structure.md` `:191-199` (a new unknown-field example); `errors.md` (`:69`, `:85`, `:132`, `:195-198`, the refusal line); `known-issues.md` rows 32-33 (`:76-77`) - row 32's "inherit the daemon's administrator rights" is closed for the administrator half by the deployment and the row is re-worded; a new row for the UI Access flag inheritance (UNVERIFIED) and one for the `elevated: true` reach; `example.md` (`:98-101`, `:205-215`, `:235`); every RON example through `cfgcheck`. Book-sync list in impl.md with file:line: `architecture.md` `:573-575`, `:609`; `build-and-run.md` `:295-314` (the "UAC and integrity levels" section, whose table gains the uiAccess row); the audit status lines of KS-09 and KS-34 (KS-09 becomes "Partly: the administrator-token half by the uiAccess deployment, the console half by item 3.3"); `roadmap.md` 3.3's status and its acceptance line (:741), :422, :888, :918, :980 (open question 3, decided); `gaps.md` `:285`, `:302`.
+
+---

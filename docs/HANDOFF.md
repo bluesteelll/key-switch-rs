@@ -6,6 +6,18 @@ external drive **E:** (KINGSTON, exFAT), and the owner works from that drive on 
 This page is the state of the programme and the steps to resume it. CLAUDE.md stays authoritative for the rules;
 [WORKFLOW.md](WORKFLOW.md) for the lane pipeline.
 
+## Frozen on 2026-12-07 (owner decision)
+
+The owner froze development on 2026-12-07 at `master` = `a3eea5a`, with the repository clean and pushed.
+Phase 3 lanes 1 to 4 are merged (`51ad7d8`, `ad57808`, `f6eeaa8`, `4f90245` plus the documentation
+follow-up `a3eea5a`); the three gates were green on the merge commit `4f90245`. Lane 5
+`p3-3.1-held-modifiers` has no branch and no code: its cut is finished to its own **CUT READY**
+(`docs/ks-orch/p3-3.1-held-modifiers/cut.md`, Revision 2 and Revision 3), and the next steps are the
+third critique round, the implementation, the review, the tester, the verdict and the merge. Lanes 6 to
+13 have not started. The Phase 3 lane reports, the plan documents and `OWNER-DECISIONS.md` are archived
+in `docs/ks-orch/`; `docs/ks-orch/README.md` says what that archive holds and what stays in `<orch>`.
+No manual check has been run by the owner.
+
 ## State
 
 - **master** at the merge of `chore/after-dialog-lang` (the lane's manual checks below). Before it: `6d67816`, lane
