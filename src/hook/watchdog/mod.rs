@@ -2817,6 +2817,64 @@ mod tests {
         std::fs::read_to_string(root.join(file)).expect("read a source file")
     }
 
+    /// The code lines of the first function whose line contains
+    /// `signature`, from that line until its braces balance. The shared
+    /// `scan::fn_lines` stops at the tests module, and the three scans it
+    /// serves live inside it.
+    fn test_fn_lines<'a>(lines: &'a [&'a str], signature: &str) -> &'a [&'a str] {
+        let start = lines
+            .iter()
+            .position(|line| line.contains(signature))
+            .unwrap_or_else(|| panic!("no function `{signature}`"));
+        let mut depth = 0_i64;
+        for (index, line) in lines.iter().enumerate().skip(start) {
+            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+            if depth == 0 && line.contains('}') {
+                return &lines[start..=index];
+            }
+        }
+        panic!("the function `{signature}` does not end");
+    }
+
+    /// The watchdog's three scans take their ranges from the shared code
+    /// reader (FU-S1, ruling F1): a range computed on raw lines ends at the
+    /// first line that is exactly "}", which can be before the end of the
+    /// function, so a real violation can slip past the scan. `src/scan.rs`
+    /// pins the reader itself; this pins the three call sites of this file,
+    /// so that reverting one of them to raw lines fails here and names it.
+    #[test]
+    fn the_watchdog_scans_read_their_ranges_through_the_code_reader() {
+        let text = source("src/hook/watchdog/mod.rs");
+        let code = code_lines(&text);
+        let lines: Vec<&str> = code.iter().map(String::as_str).collect();
+        for (name, signature) in [
+            (
+                "the_watchdog_injects_no_input",
+                concat!("fn the_watchdog_", "injects_no_input("),
+            ),
+            (
+                "no_key_data_leaves_the_raw_input_read",
+                concat!("fn no_key_data_leaves_", "the_raw_input_read("),
+            ),
+            (
+                "the_buffered_read_answers_through_the_method_that_clears_its_buffer",
+                concat!(
+                    "fn the_buffered_read_answers_",
+                    "through_the_method_that_clears_its_buffer("
+                ),
+            ),
+        ] {
+            let body = test_fn_lines(&lines, signature);
+            let reads_code = body
+                .iter()
+                .any(|line| line.contains(concat!("fn_", "lines(")));
+            assert!(
+                reads_code,
+                "{name} does not take its range from scan::fn_lines"
+            );
+        }
+    }
+
     #[test]
     fn the_watchdog_injects_no_input() {
         // Roadmap item 2.4's acceptance "ten minutes of idle time produce no
