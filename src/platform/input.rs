@@ -71,13 +71,18 @@ impl Batch {
         &self.strokes[..self.len]
     }
 
-    /// Adds the menu mask key's key-down and key-up. It is called on an
-    /// empty batch only, so it cannot overflow.
-    pub(crate) fn push_mask(&mut self) {
+    /// Adds the menu mask key's key-down and key-up, or returns `false` and
+    /// adds nothing when the batch has no room for both: the caller sends
+    /// what is there and retries, as it does for a press.
+    pub(crate) fn push_mask(&mut self) -> bool {
+        if self.len + 2 > BATCH_CAPACITY {
+            return false;
+        }
         self.strokes[self.len] = Stroke::key_down(VIRTUAL_KEY(MENU_MASK_VK));
         self.strokes[self.len + 1] = Stroke::key_up(VIRTUAL_KEY(MENU_MASK_VK));
         self.len += 2;
         self.mask = true;
+        true
     }
 
     /// Adds the key-down and key-up of `vk`, or returns `false` and adds
@@ -1107,6 +1112,20 @@ mod tests {
         assert_eq!(ki.wScan, 0xE000);
         assert!(ki.dwFlags.0 & KEYEVENTF_UNICODE.0 != 0);
         assert_eq!(ki.dwExtraInfo, injected_sentinel());
+    }
+
+    /// A full batch takes no mask (cut D17, R1-M2): the mask is two strokes,
+    /// and a batch with no room for both refuses it instead of writing past
+    /// its array.
+    #[test]
+    fn a_full_batch_takes_no_mask() {
+        let mut batch = Batch::new();
+        for _ in 0..BATCH_CAPACITY / 2 {
+            assert!(batch.push_press(VK_LEFT), "the batch has room");
+        }
+        assert_eq!(batch.strokes().len(), BATCH_CAPACITY);
+        assert!(!batch.push_mask(), "a full batch takes the mask");
+        assert_eq!(batch.strokes().len(), BATCH_CAPACITY);
     }
 
     /// A press is never split between two calls (cut D2): a full batch

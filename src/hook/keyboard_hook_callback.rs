@@ -329,7 +329,11 @@ pub(crate) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
     let mut ran_action = false;
     let mut batch = input::Batch::new();
     if mask {
-        batch.push_mask();
+        // The mask is two strokes: a batch with no room for both is sent
+        // first, and the emptied batch takes it.
+        while !batch.push_mask() {
+            input::send_counted(&mut batch);
+        }
         ran_action = true;
     }
     for action in fire {
@@ -338,6 +342,8 @@ pub(crate) fn carry_out(hook: &KeyboardHook, decision: Decision) -> bool {
                 Some(vk) => {
                     // A press is never split between two calls: a full
                     // batch is sent first, and an emptied batch takes it.
+                    // The loop ends only because `send_counted` empties the
+                    // batch; a sender that left strokes in it would spin.
                     while !batch.push_press(vk) {
                         input::send_counted(&mut batch);
                     }
