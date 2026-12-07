@@ -1032,12 +1032,13 @@ mod tests {
     // takes; a fast action is only recorded under test anyway.
 
     /// Every key record carries its scan code, and the extended flag the
-    /// table gives it, once the main thread has filled the table (cut C6,
-    /// D6, D7; scope A2, A4). The table is built in `MainThread::new`,
-    /// before its `installed` check, so what that call returns does not
-    /// matter. The Left arrow's flag is asserted as D7's rule gives it,
-    /// because the layout this lane ran on returns 0x4B without the 0xE0
-    /// prefix Microsoft's table documents (FU-I5, impl.md).
+    /// rule of D17 gives it, once the main thread has filled the table (cut
+    /// C6, D6, D7, D17; scope A2, A4). The table is built in
+    /// `MainThread::new`, before its `installed` check, so what that call
+    /// returns does not matter. The Left arrow's flag is asserted outright:
+    /// Microsoft's list gives it the `0xE0` prefix, and the Windows build
+    /// this was measured on (10.0.26300) returns `0x4B` without one, for the
+    /// layouts `0x04090409` and `0x04190419` alike.
     #[test]
     fn every_key_record_carries_its_scan_code_and_the_extended_flag() {
         let _ = MainThread::new();
@@ -1048,8 +1049,6 @@ mod tests {
             unsafe { input.Anonymous.ki }
         };
 
-        let left_extended = ((table.lookup(VK_LEFT) >> 8) & 0xFF) == 0xE0;
-
         let down = keyboard(crate::platform::input::input_of(
             crate::platform::input::Stroke::key_down(VK_LEFT),
             table,
@@ -1059,10 +1058,9 @@ mod tests {
             "the Left key-down's wScan is {}, expected 0x4B",
             down.wScan
         );
-        assert_eq!(
+        assert!(
             down.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
-            left_extended,
-            "the Left key-down's extended flag does not follow the table"
+            "the Left key-down carries no extended flag"
         );
 
         let up = keyboard(crate::platform::input::input_of(
@@ -1074,10 +1072,9 @@ mod tests {
             "the Left key-up's wScan is {}, expected 0x4B",
             up.wScan
         );
-        assert_eq!(
+        assert!(
             up.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
-            left_extended,
-            "the Left key-up's extended flag does not follow the table"
+            "the Left key-up carries no extended flag"
         );
         assert!(up.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0, "it is a key-up");
 

@@ -155,25 +155,99 @@ pub(crate) fn table() -> &'static ScanTable {
     SCAN_TABLE.get().unwrap_or(&ZERO_TABLE)
 }
 
+/// The virtual keys whose documented Scan 1 Make code carries the `0xE0`
+/// prefix and which have a virtual key of their own: Microsoft Learn,
+/// "Keyboard Input Overview", the section "Extended-Key Flag" and the
+/// scan-code table of the same page. Membership only - no scan code, no
+/// flag - so the list cannot go stale against the table the OS gives. Print
+/// Screen, Pause, NumLock, Enter and right Shift are not on it.
+const EXTENDED_KEYS: [VIRTUAL_KEY; 36] = [
+    VK_CANCEL,
+    VK_LWIN,
+    VK_RWIN,
+    VK_APPS,
+    VK_SLEEP,
+    VK_DIVIDE,
+    VK_RCONTROL,
+    VK_RMENU,
+    VK_BROWSER_BACK,
+    VK_BROWSER_FORWARD,
+    VK_BROWSER_REFRESH,
+    VK_BROWSER_STOP,
+    VK_BROWSER_SEARCH,
+    VK_BROWSER_FAVORITES,
+    VK_BROWSER_HOME,
+    VK_END,
+    VK_LEFT,
+    VK_RIGHT,
+    VK_UP,
+    VK_DOWN,
+    VK_VOLUME_MUTE,
+    VK_VOLUME_DOWN,
+    VK_VOLUME_UP,
+    VK_MEDIA_NEXT_TRACK,
+    VK_MEDIA_PREV_TRACK,
+    VK_MEDIA_STOP,
+    VK_MEDIA_PLAY_PAUSE,
+    VK_LAUNCH_MAIL,
+    VK_LAUNCH_MEDIA_SELECT,
+    VK_LAUNCH_APP1,
+    VK_LAUNCH_APP2,
+    VK_INSERT,
+    VK_HOME,
+    VK_PRIOR,
+    VK_DELETE,
+    VK_NEXT,
+];
+
+/// The index of [`EXTENDED_KEYS`] by virtual key, built at compile time so
+/// that the two cannot disagree: a key above `0xFF` cannot reach it, and a
+/// list entry above `0xFF` does not compile.
+const fn extended_index() -> [bool; 256] {
+    let mut index = [false; 256];
+    let mut at = 0;
+    while at < EXTENDED_KEYS.len() {
+        let code = EXTENDED_KEYS[at].0 as usize;
+        assert!(code < index.len(), "a key of the list is below 0x100");
+        index[code] = true;
+        at += 1;
+    }
+    index
+}
+
+/// Whether each virtual key is on Microsoft's extended-key list, by code.
+const EXTENDED: [bool; 256] = extended_index();
+
 /// The `INPUT` record of `stroke`: the only place in `src` that writes a
 /// `KEYBDINPUT`, and it sets the sentinel on every record without exception.
 ///
-/// A virtual-key stroke takes its scan code from `table` and the extended
-/// flag from the byte above that code's low byte; a Unicode stroke is the
-/// UTF-16 unit itself, which `KEYEVENTF_UNICODE` takes from `wScan` and
-/// which requires `wVk == 0`, so it reads no table and gets no flag.
+/// A virtual-key stroke takes its scan code from `table` - the low byte of
+/// what `MapVirtualKeyW` returned - and the extended flag from the OS's own
+/// `0xE0` prefix or, where the OS gives none, from Microsoft's documented
+/// list ([`EXTENDED_KEYS`]); a key with no translation gets neither. A
+/// Unicode stroke is the UTF-16 unit itself, which `KEYEVENTF_UNICODE`
+/// takes from `wScan` and which requires `wVk == 0`, so it reads no table
+/// and no list and gets no flag.
 pub(crate) fn input_of(stroke: Stroke, table: &ScanTable) -> INPUT {
     let (w_vk, w_scan, dw_flags) = match stroke {
         Stroke::Key { vk, up } => {
             let raw = table.lookup(vk);
+            let w_scan = (raw & 0xFF) as u16;
             let mut flags = KEYBD_EVENT_FLAGS(0);
-            if ((raw >> 8) & 0xFF) == 0xE0 {
+            // The OS's own prefix, or the documented list where the OS
+            // gives none: one bounds-checked read of a `const` array and
+            // one branch, and nothing at all for a key with no translation,
+            // which stops at `w_scan != 0`.
+            if w_scan != 0
+                && (((raw >> 8) & 0xFF) == 0xE0
+                    || EXTENDED.get(usize::from(vk.0)).copied().unwrap_or(false))
+            {
                 flags |= KEYEVENTF_EXTENDEDKEY;
             }
             if up {
                 flags |= KEYEVENTF_KEYUP;
             }
-            (vk, (raw & 0xFF) as u16, flags)
+            (vk, w_scan, flags)
         }
         Stroke::Unicode { unit, up } => {
             let mut flags = KEYEVENTF_UNICODE;
@@ -684,114 +758,112 @@ mod tests {
         assert_eq!(table.lookup(VIRTUAL_KEY(0xFFFF)), 0, "above 0xFF");
     }
 
-    /// The scan codes of the layout-independent keys (cut D6, D7), read
+    /// The layout-independent keys with the low byte Microsoft's "About
+    /// Keyboard Input" documents for them (`None` where the page gives the
+    /// key two codes) and whether that documented code carries the `0xE0`
+    /// prefix (cut D6, D7, D17). The third column is membership in
+    /// Microsoft's extended-key list; no scan code of the page is written
+    /// into production code.
+    const DOCUMENTED: &[(VIRTUAL_KEY, Option<u8>, bool)] = &[
+        // The modifiers.
+        (VK_LCONTROL, Some(0x1D), false),
+        (VK_LSHIFT, Some(0x2A), false),
+        (VK_LMENU, Some(0x38), false),
+        (VK_LWIN, Some(0x5B), true),
+        (VK_RSHIFT, Some(0x36), false),
+        (VK_RCONTROL, Some(0x1D), true),
+        (VK_RMENU, Some(0x38), true),
+        (VK_RWIN, Some(0x5C), true),
+        // The navigation block and the arrows: Microsoft's table gives each
+        // of them an 0xE0-prefixed code (0xE052, 0xE047, 0xE049, 0xE053,
+        // 0xE04F, 0xE051, 0xE04B, 0xE048, 0xE04D, 0xE050), and the flag
+        // follows the list where the OS gives no prefix.
+        (VK_INSERT, Some(0x52), true),
+        (VK_HOME, Some(0x47), true),
+        (VK_PRIOR, Some(0x49), true),
+        (VK_DELETE, Some(0x53), true),
+        (VK_END, Some(0x4F), true),
+        (VK_NEXT, Some(0x51), true),
+        (VK_LEFT, Some(0x4B), true),
+        (VK_UP, Some(0x48), true),
+        (VK_RIGHT, Some(0x4D), true),
+        (VK_DOWN, Some(0x50), true),
+        (VK_APPS, Some(0x5D), true),
+        // Print Screen: the page gives 0xE037 and 0x0054 (SysRq), so it has
+        // no single documented low byte, and it is not on the list.
+        (VK_SNAPSHOT, None, false),
+        // Escape, Tab and the main Enter, which is never extended: the keypad
+        // Enter shares 0x1C and has no virtual key of its own.
+        (VK_ESCAPE, Some(0x01), false),
+        (VK_TAB, Some(0x0F), false),
+        (VK_RETURN, Some(0x1C), false),
+        // The function keys.
+        (VK_F1, Some(0x3B), false),
+        (VK_F2, Some(0x3C), false),
+        (VK_F3, Some(0x3D), false),
+        (VK_F4, Some(0x3E), false),
+        (VK_F5, Some(0x3F), false),
+        (VK_F6, Some(0x40), false),
+        (VK_F7, Some(0x41), false),
+        (VK_F8, Some(0x42), false),
+        (VK_F9, Some(0x43), false),
+        (VK_F10, Some(0x44), false),
+        (VK_F11, Some(0x57), false),
+        (VK_F12, Some(0x58), false),
+        (VK_F13, Some(0x64), false),
+        (VK_F14, Some(0x65), false),
+        (VK_F15, Some(0x66), false),
+        (VK_F16, Some(0x67), false),
+        (VK_F17, Some(0x68), false),
+        (VK_F18, Some(0x69), false),
+        (VK_F19, Some(0x6A), false),
+        (VK_F20, Some(0x6B), false),
+        (VK_F21, Some(0x6C), false),
+        (VK_F22, Some(0x6D), false),
+        (VK_F23, Some(0x6E), false),
+        (VK_F24, Some(0x76), false),
+        // The numpad digits, which share their codes with the navigation
+        // block, and the numpad Divide.
+        (VK_NUMPAD0, Some(0x52), false),
+        (VK_NUMPAD1, Some(0x4F), false),
+        (VK_NUMPAD2, Some(0x50), false),
+        (VK_NUMPAD3, Some(0x51), false),
+        (VK_NUMPAD4, Some(0x4B), false),
+        (VK_NUMPAD5, Some(0x4C), false),
+        (VK_NUMPAD6, Some(0x4D), false),
+        (VK_NUMPAD7, Some(0x47), false),
+        (VK_NUMPAD8, Some(0x48), false),
+        (VK_NUMPAD9, Some(0x49), false),
+        (VK_DIVIDE, Some(0x35), true),
+        // Pause, whose documented code is the 0xE1 sequence 0xE11D45, and
+        // NumLock, whose table entry carries no prefix.
+        (VK_PAUSE, None, false),
+        (VK_NUMLOCK, Some(0x45), false),
+        // The media keys.
+        (VK_MEDIA_PLAY_PAUSE, Some(0x22), true),
+        (VK_VOLUME_UP, Some(0x30), true),
+        (VK_VOLUME_DOWN, Some(0x2E), true),
+        (VK_VOLUME_MUTE, Some(0x20), true),
+        (VK_MEDIA_STOP, Some(0x24), true),
+        (VK_MEDIA_PREV_TRACK, Some(0x10), true),
+        (VK_MEDIA_NEXT_TRACK, Some(0x19), true),
+    ];
+
+    /// The records of the layout-independent keys (cut D6, D7, D17), read
     /// through `MapVirtualKeyW`, which only queries the calling thread's
-    /// layout, so this test injects nothing. The expected values are
-    /// Microsoft's "About Keyboard Input" except where a comment says
-    /// otherwise: D7's correction rule replaced the documented value with
-    /// the measured one for the keys this machine's layout (00000419)
-    /// disagrees on, and no key was dropped. Every key is checked against
-    /// that value, against the rule of D7 applied to whatever the table
-    /// returned, and through the record's `wScan`.
+    /// layout, so this test injects nothing. Every key is checked against
+    /// Microsoft's documented low byte, against the low byte of whatever
+    /// the table returned, against the documented `0xE0` prefix and against
+    /// the rule of D17 applied to whatever the table returned, so the flag
+    /// does not depend on the Windows build: on the build this was measured
+    /// on (10.0.26300) the OS gives the ten navigation keys no prefix, and
+    /// the layouts `0x04090409` and `0x04190419` agree on that.
     #[test]
     fn the_table_holds_the_scan_codes_of_the_layout_independent_keys() {
-        const EXPECTED: &[(VIRTUAL_KEY, u32, bool)] = &[
-            // The modifiers.
-            (VK_LCONTROL, 0x001D, false),
-            (VK_LSHIFT, 0x002A, false),
-            (VK_LMENU, 0x0038, false),
-            (VK_LWIN, 0xE05B, true),
-            (VK_RSHIFT, 0x0036, false),
-            (VK_RCONTROL, 0xE01D, true),
-            (VK_RMENU, 0xE038, true),
-            (VK_RWIN, 0xE05C, true),
-            // The navigation block and the arrows. Microsoft's table gives
-            // each of them a 0xE0-prefixed code (0xE052, 0xE047, 0xE049,
-            // 0xE053, 0xE04F, 0xE051, 0xE04B, 0xE048, 0xE04D, 0xE050); the
-            // layout this lane ran on (00000419, hkl 0x04190419) makes
-            // `MapVirtualKeyW` return the same low byte with no prefix, so
-            // the flag does not follow. The deviation is recorded in the
-            // lane's impl.md and is follow-up FU-I5.
-            (VK_INSERT, 0x0052, false),
-            (VK_HOME, 0x0047, false),
-            (VK_PRIOR, 0x0049, false),
-            (VK_DELETE, 0x0053, false),
-            (VK_END, 0x004F, false),
-            (VK_NEXT, 0x0051, false),
-            (VK_LEFT, 0x004B, false),
-            (VK_UP, 0x0048, false),
-            (VK_RIGHT, 0x004D, false),
-            (VK_DOWN, 0x0050, false),
-            (VK_APPS, 0xE05D, true),
-            // Print Screen: the page gives 0xE037 0x0054; this machine's
-            // layout returns the second code (FU-I5, impl.md).
-            (VK_SNAPSHOT, 0x0054, false),
-            // Escape, Tab and the main Enter.
-            (VK_ESCAPE, 0x0001, false),
-            (VK_TAB, 0x000F, false),
-            (VK_RETURN, 0x001C, false),
-            // The function keys.
-            (VK_F1, 0x003B, false),
-            (VK_F2, 0x003C, false),
-            (VK_F3, 0x003D, false),
-            (VK_F4, 0x003E, false),
-            (VK_F5, 0x003F, false),
-            (VK_F6, 0x0040, false),
-            (VK_F7, 0x0041, false),
-            (VK_F8, 0x0042, false),
-            (VK_F9, 0x0043, false),
-            (VK_F10, 0x0044, false),
-            (VK_F11, 0x0057, false),
-            (VK_F12, 0x0058, false),
-            (VK_F13, 0x0064, false),
-            (VK_F14, 0x0065, false),
-            (VK_F15, 0x0066, false),
-            (VK_F16, 0x0067, false),
-            (VK_F17, 0x0068, false),
-            (VK_F18, 0x0069, false),
-            (VK_F19, 0x006A, false),
-            (VK_F20, 0x006B, false),
-            (VK_F21, 0x006C, false),
-            (VK_F22, 0x006D, false),
-            (VK_F23, 0x006E, false),
-            (VK_F24, 0x0076, false),
-            // The numpad digits and the numpad Divide.
-            (VK_NUMPAD0, 0x0052, false),
-            (VK_NUMPAD1, 0x004F, false),
-            (VK_NUMPAD2, 0x0050, false),
-            (VK_NUMPAD3, 0x0051, false),
-            (VK_NUMPAD4, 0x004B, false),
-            (VK_NUMPAD5, 0x004C, false),
-            (VK_NUMPAD6, 0x004D, false),
-            (VK_NUMPAD7, 0x0047, false),
-            (VK_NUMPAD8, 0x0048, false),
-            (VK_NUMPAD9, 0x0049, false),
-            (VK_DIVIDE, 0xE035, true),
-            // Pause and NumLock, which carry no flag (D7): the page gives
-            // Pause as 0xE11D45 0xE046 0x0045 and NumLock as 0x0045. This
-            // machine's layout returns 0xE11D for Pause, whose low byte is
-            // 0x1D, so `PressKey("Pause")` goes out as 0x1D and not as
-            // NumLock's 0x45 (FU-I5, impl.md).
-            (VK_PAUSE, 0xE11D, false),
-            (VK_NUMLOCK, 0x0045, false),
-            // The media keys.
-            (VK_MEDIA_PLAY_PAUSE, 0xE022, true),
-            (VK_VOLUME_UP, 0xE030, true),
-            (VK_VOLUME_DOWN, 0xE02E, true),
-            (VK_VOLUME_MUTE, 0xE020, true),
-            (VK_MEDIA_STOP, 0xE024, true),
-            (VK_MEDIA_PREV_TRACK, 0xE010, true),
-            (VK_MEDIA_NEXT_TRACK, 0xE019, true),
-        ];
-
         let table = ScanTable::from_map_virtual_key();
         let mut report = String::new();
-        for &(vk, expected, expected_extended) in EXPECTED {
+        for &(vk, documented, expected_extended) in DOCUMENTED {
             let raw = table.lookup(vk);
-            if raw != expected {
-                report +=
-                    &format!("{vk:?}: the table holds {raw:#010X}, expected {expected:#010X}\n");
-            }
             let ki = keyboard(input_of(Stroke::key_down(vk), &table));
             if ki.wVk != vk {
                 report += &format!("{vk:?}: the record's wVk is {:?}\n", ki.wVk);
@@ -803,20 +875,97 @@ mod tests {
                     ki.wScan
                 );
             }
-            let extended = ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0;
-            let rule = ((raw >> 8) & 0xFF) == 0xE0;
-            if extended != rule {
+            if let Some(documented) = documented
+                && ki.wScan != u16::from(documented)
+            {
                 report += &format!(
-                    "{vk:?}: the record's extended flag is {extended}, the rule of D7 gives {rule}\n"
+                    "{vk:?}: wScan is {:#06X}, Microsoft's table gives {documented:#04X}\n",
+                    ki.wScan
                 );
             }
+            let extended = ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0;
             if extended != expected_extended {
                 report += &format!(
                     "{vk:?}: the record's extended flag is {extended}, expected {expected_extended}\n"
                 );
             }
+            let os_prefix = ((raw >> 8) & 0xFF) == 0xE0;
+            let rule = ki.wScan != 0 && (os_prefix || expected_extended);
+            if extended != rule {
+                report += &format!(
+                    "{vk:?}: the record's extended flag is {extended}, the rule of D17 gives {rule}\n"
+                );
+            }
+            if ki.time != 0 {
+                report += &format!("{vk:?}: the record's time is {}\n", ki.time);
+            }
+            if ki.dwExtraInfo != injected_sentinel() {
+                report += &format!("{vk:?}: the record carries no sentinel\n");
+            }
         }
         assert!(report.is_empty(), "{report}");
+    }
+
+    /// The extended-key index and the documented list cannot disagree (cut
+    /// D17): the index is built from the list at compile time, and every key
+    /// the module's table marks as extended is on the list, every key it
+    /// marks as plain is not.
+    #[test]
+    fn the_extended_key_index_agrees_with_the_documented_list() {
+        for code in 0..=0xFF_u16 {
+            let vk = VIRTUAL_KEY(code);
+            assert_eq!(
+                EXTENDED.get(usize::from(code)).copied().unwrap_or(false),
+                EXTENDED_KEYS.contains(&vk),
+                "{vk:?}"
+            );
+        }
+        for &(vk, _, expected_extended) in DOCUMENTED {
+            assert_eq!(
+                EXTENDED.get(usize::from(vk.0)).copied().unwrap_or(false),
+                expected_extended,
+                "{vk:?} is on Microsoft's extended-key list or not"
+            );
+        }
+    }
+
+    /// No record carries `KEYEVENTF_EXTENDEDKEY` with `wScan == 0` (cut
+    /// D17): the mask key, a batch built with the zero table - where the
+    /// list says Left and RCtrl are extended and the table gives them no
+    /// code - and a virtual key above `0xFF`.
+    #[test]
+    fn a_record_without_a_scan_code_never_carries_the_extended_flag() {
+        let mut batch = Batch::new();
+        batch.push_mask();
+        for vk in [VK_LEFT, VK_RCONTROL, VK_LWIN, VK_A] {
+            assert!(batch.push_press(vk), "the batch has room");
+        }
+        for stroke in batch.strokes() {
+            let ki = keyboard(input_of(*stroke, &ScanTable::ZERO));
+            assert_eq!(ki.wScan, 0, "{stroke:?}");
+            assert_eq!(
+                ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0,
+                0,
+                "{stroke:?} carries the extended flag without a scan code"
+            );
+        }
+        let mask = keyboard(input_of(
+            Stroke::key_down(VIRTUAL_KEY(MENU_MASK_VK)),
+            table(),
+        ));
+        assert_eq!(mask.wScan, 0, "the mask key has no scan code");
+        assert_eq!(
+            mask.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0,
+            0,
+            "the mask key carries the extended flag"
+        );
+        let above = keyboard(input_of(Stroke::key_down(VIRTUAL_KEY(0xFFFF)), table()));
+        assert_eq!(above.wScan, 0, "a key above 0xFF is not in the table");
+        assert_eq!(
+            above.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0,
+            0,
+            "a key above 0xFF carries the extended flag"
+        );
     }
 
     /// A batch built with the zero table carries today's records (cut
@@ -999,12 +1148,21 @@ mod tests {
     }
 
     /// A Unicode stroke is the UTF-16 unit itself, and it carries no
-    /// extended flag however high the unit is (K1-I1): `KEYEVENTF_UNICODE`
+    /// extended flag however high the unit is (K1-I1, D17): `KEYEVENTF_UNICODE`
     /// takes the character from `wScan` and requires `wVk == 0`, so a unit
-    /// in `0xE000`-`0xE0FF` would otherwise go out as another character.
+    /// in `0xE000`-`0xE0FF` would otherwise go out as another character. The
+    /// units `0x5B`, `0x1D` and `0x4B` are the codes of LWin, RCtrl and Left,
+    /// which are on Microsoft's extended-key list: the list is not consulted
+    /// for a Unicode stroke.
     #[test]
     fn a_unicode_stroke_is_the_unit_itself_with_no_extended_flag() {
-        for (unit, up) in [(0xE000_u16, false), (0xE0FF, true)] {
+        for (unit, up) in [
+            (0xE000_u16, false),
+            (0xE0FF, true),
+            (0x5B, false),
+            (0x1D, true),
+            (0x4B, false),
+        ] {
             let ki = keyboard(input_of(Stroke::Unicode { unit, up }, &ScanTable::ZERO));
             assert_eq!(ki.wVk, VIRTUAL_KEY(0));
             assert_eq!(ki.wScan, unit);
