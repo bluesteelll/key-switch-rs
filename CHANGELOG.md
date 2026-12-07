@@ -369,6 +369,12 @@ minor version; such entries sit under **Changed** and start with
 - One module builds and sends every key record, and `SendInput(` occurs on
   one line of `src` outside tests (roadmap item 3.1, KS-36).
 
+- Every synthesized key press carries its scan code and the extended-key
+  flag (roadmap item 3.1, KS-36, known issue 38). Both come from the scan
+  code the OS's `MapVirtualKeyW` gives for the key on the daemon's keyboard
+  layout at start-up, so a key whose table entry carries no `0xE0` prefix
+  is sent without the flag.
+
 - The `when:` condition of a `sequence` or `chord` binding is asked only
   once the key-down can change its shape (roadmap items 3.2 and 3.5): a
   `chord` only for a key-down of one of its keys, a `sequence` only for a

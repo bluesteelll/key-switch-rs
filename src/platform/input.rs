@@ -9,6 +9,7 @@
 //! fixed number of them on the stack, so the hook path allocates nothing.
 
 use std::mem::MaybeUninit;
+use std::sync::OnceLock;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -124,9 +125,6 @@ impl ScanTable {
 
     /// The table of the calling thread's keyboard layout: the only
     /// `MapVirtualKeyW` call site in the crate.
-    // `init_scan_table` calls it from the next commit of this lane; until
-    // then only the tests read it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_map_virtual_key() -> ScanTable {
         let mut raw = [0_u32; 256];
         for (code, slot) in raw.iter_mut().enumerate() {
@@ -139,12 +137,22 @@ impl ScanTable {
 }
 
 static ZERO_TABLE: ScanTable = ScanTable::ZERO;
+static SCAN_TABLE: OnceLock<ScanTable> = OnceLock::new();
+
+/// Fills the process's scan table once, on the main thread and before the
+/// hook exists (cut D6): the first call runs the 256 `MapVirtualKeyW`
+/// calls, every later one is an atomic load.
+pub(crate) fn init_scan_table() -> &'static ScanTable {
+    SCAN_TABLE.get_or_init(ScanTable::from_map_virtual_key)
+}
 
 /// The scan table of the process. It is all zeros until the main thread
 /// fills it, which is what a record built before that carries: today's
-/// `wScan = 0` and no extended flag.
+/// `wScan = 0` and no extended flag. It reads the cell with `get()` and
+/// never fills it, so no path reaches `MapVirtualKeyW` from the hook
+/// thread.
 pub(crate) fn table() -> &'static ScanTable {
-    &ZERO_TABLE
+    SCAN_TABLE.get().unwrap_or(&ZERO_TABLE)
 }
 
 /// The `INPUT` record of `stroke`: the only place in `src` that writes a
@@ -639,6 +647,179 @@ mod tests {
         let table = ScanTable::from_map_virtual_key();
         assert_eq!(table.lookup(VIRTUAL_KEY(0)), table.raw[0]);
         assert_eq!(table.lookup(VIRTUAL_KEY(0xFFFF)), 0, "above 0xFF");
+    }
+
+    /// The scan codes of the layout-independent keys (cut D6, D7), read
+    /// through `MapVirtualKeyW`, which only queries the calling thread's
+    /// layout, so this test injects nothing. The expected values are
+    /// Microsoft's "About Keyboard Input" except where a comment says
+    /// otherwise: D7's correction rule replaced the documented value with
+    /// the measured one for the keys this machine's layout (00000419)
+    /// disagrees on, and no key was dropped. Every key is checked against
+    /// that value, against the rule of D7 applied to whatever the table
+    /// returned, and through the record's `wScan`.
+    #[test]
+    fn the_table_holds_the_scan_codes_of_the_layout_independent_keys() {
+        const EXPECTED: &[(VIRTUAL_KEY, u32, bool)] = &[
+            // The modifiers.
+            (VK_LCONTROL, 0x001D, false),
+            (VK_LSHIFT, 0x002A, false),
+            (VK_LMENU, 0x0038, false),
+            (VK_LWIN, 0xE05B, true),
+            (VK_RSHIFT, 0x0036, false),
+            (VK_RCONTROL, 0xE01D, true),
+            (VK_RMENU, 0xE038, true),
+            (VK_RWIN, 0xE05C, true),
+            // The navigation block and the arrows. Microsoft's table gives
+            // each of them a 0xE0-prefixed code (0xE052, 0xE047, 0xE049,
+            // 0xE053, 0xE04F, 0xE051, 0xE04B, 0xE048, 0xE04D, 0xE050); the
+            // layout this lane ran on (00000419, hkl 0x04190419) makes
+            // `MapVirtualKeyW` return the same low byte with no prefix, so
+            // the flag does not follow. The deviation is recorded in the
+            // lane's impl.md and is follow-up FU-I5.
+            (VK_INSERT, 0x0052, false),
+            (VK_HOME, 0x0047, false),
+            (VK_PRIOR, 0x0049, false),
+            (VK_DELETE, 0x0053, false),
+            (VK_END, 0x004F, false),
+            (VK_NEXT, 0x0051, false),
+            (VK_LEFT, 0x004B, false),
+            (VK_UP, 0x0048, false),
+            (VK_RIGHT, 0x004D, false),
+            (VK_DOWN, 0x0050, false),
+            (VK_APPS, 0xE05D, true),
+            // Print Screen: the page gives 0xE037 0x0054; this machine's
+            // layout returns the second code (FU-I5, impl.md).
+            (VK_SNAPSHOT, 0x0054, false),
+            // Escape, Tab and the main Enter.
+            (VK_ESCAPE, 0x0001, false),
+            (VK_TAB, 0x000F, false),
+            (VK_RETURN, 0x001C, false),
+            // The function keys.
+            (VK_F1, 0x003B, false),
+            (VK_F2, 0x003C, false),
+            (VK_F3, 0x003D, false),
+            (VK_F4, 0x003E, false),
+            (VK_F5, 0x003F, false),
+            (VK_F6, 0x0040, false),
+            (VK_F7, 0x0041, false),
+            (VK_F8, 0x0042, false),
+            (VK_F9, 0x0043, false),
+            (VK_F10, 0x0044, false),
+            (VK_F11, 0x0057, false),
+            (VK_F12, 0x0058, false),
+            (VK_F13, 0x0064, false),
+            (VK_F14, 0x0065, false),
+            (VK_F15, 0x0066, false),
+            (VK_F16, 0x0067, false),
+            (VK_F17, 0x0068, false),
+            (VK_F18, 0x0069, false),
+            (VK_F19, 0x006A, false),
+            (VK_F20, 0x006B, false),
+            (VK_F21, 0x006C, false),
+            (VK_F22, 0x006D, false),
+            (VK_F23, 0x006E, false),
+            (VK_F24, 0x0076, false),
+            // The numpad digits and the numpad Divide.
+            (VK_NUMPAD0, 0x0052, false),
+            (VK_NUMPAD1, 0x004F, false),
+            (VK_NUMPAD2, 0x0050, false),
+            (VK_NUMPAD3, 0x0051, false),
+            (VK_NUMPAD4, 0x004B, false),
+            (VK_NUMPAD5, 0x004C, false),
+            (VK_NUMPAD6, 0x004D, false),
+            (VK_NUMPAD7, 0x0047, false),
+            (VK_NUMPAD8, 0x0048, false),
+            (VK_NUMPAD9, 0x0049, false),
+            (VK_DIVIDE, 0xE035, true),
+            // Pause and NumLock, which carry no flag (D7): the page gives
+            // Pause as 0xE11D45 0xE046 0x0045 and NumLock as 0x0045. This
+            // machine's layout returns 0xE11D for Pause, whose low byte is
+            // 0x1D, so `PressKey("Pause")` goes out as 0x1D and not as
+            // NumLock's 0x45 (FU-I5, impl.md).
+            (VK_PAUSE, 0xE11D, false),
+            (VK_NUMLOCK, 0x0045, false),
+            // The media keys.
+            (VK_MEDIA_PLAY_PAUSE, 0xE022, true),
+            (VK_VOLUME_UP, 0xE030, true),
+            (VK_VOLUME_DOWN, 0xE02E, true),
+            (VK_VOLUME_MUTE, 0xE020, true),
+            (VK_MEDIA_STOP, 0xE024, true),
+            (VK_MEDIA_PREV_TRACK, 0xE010, true),
+            (VK_MEDIA_NEXT_TRACK, 0xE019, true),
+        ];
+
+        let table = ScanTable::from_map_virtual_key();
+        let mut report = String::new();
+        for &(vk, expected, expected_extended) in EXPECTED {
+            let raw = table.lookup(vk);
+            if raw != expected {
+                report +=
+                    &format!("{vk:?}: the table holds {raw:#010X}, expected {expected:#010X}\n");
+            }
+            let ki = keyboard(input_of(Stroke::key_down(vk), &table));
+            if ki.wVk != vk {
+                report += &format!("{vk:?}: the record's wVk is {:?}\n", ki.wVk);
+            }
+            let low = (raw & 0xFF) as u16;
+            if ki.wScan != low {
+                report += &format!(
+                    "{vk:?}: wScan is {:#06X}, the low byte of {raw:#010X}\n",
+                    ki.wScan
+                );
+            }
+            let extended = ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0;
+            let rule = ((raw >> 8) & 0xFF) == 0xE0;
+            if extended != rule {
+                report += &format!(
+                    "{vk:?}: the record's extended flag is {extended}, the rule of D7 gives {rule}\n"
+                );
+            }
+            if extended != expected_extended {
+                report += &format!(
+                    "{vk:?}: the record's extended flag is {extended}, expected {expected_extended}\n"
+                );
+            }
+        }
+        assert!(report.is_empty(), "{report}");
+    }
+
+    /// A batch built with the zero table carries today's records (cut
+    /// D6): `wScan == 0` and no extended flag, whatever the key.
+    #[test]
+    fn a_batch_built_with_the_zero_table_has_no_scan_code_and_no_flag() {
+        let mut batch = Batch::new();
+        batch.push_mask();
+        for vk in [VK_LEFT, VK_RCONTROL, VK_LWIN, VK_A] {
+            assert!(batch.push_press(vk), "the batch has room");
+        }
+        for stroke in batch.strokes() {
+            let ki = keyboard(input_of(*stroke, &ScanTable::ZERO));
+            assert_eq!(ki.wScan, 0, "{stroke:?}");
+            assert_eq!(
+                ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0,
+                0,
+                "{stroke:?} carries the extended flag"
+            );
+        }
+    }
+
+    /// Once the main thread has filled it, `table()` is what
+    /// `MapVirtualKeyW` gives (cut D6): the same 256 values, so the records
+    /// of the hook path read the real table and not the zero one.
+    #[test]
+    fn the_process_table_is_what_map_virtual_key_returns() {
+        let filled = init_scan_table();
+        let fresh = ScanTable::from_map_virtual_key();
+        for code in 0..=0xFF_u16 {
+            let vk = VIRTUAL_KEY(code);
+            assert_eq!(filled.lookup(vk), fresh.lookup(vk), "{vk:?}");
+            assert_eq!(table().lookup(vk), fresh.lookup(vk), "{vk:?}");
+        }
+        assert!(
+            table().lookup(VK_LEFT) != 0,
+            "the filled table gives the Left key a scan code"
+        );
     }
 
     /// A press is never split between two calls (cut D2): a full batch
