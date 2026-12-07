@@ -165,7 +165,12 @@ pub(crate) fn table() -> &'static ScanTable {
 /// "Keyboard Input Overview", the section "Extended-Key Flag" and the
 /// scan-code table of the same page. Membership only - no scan code, no
 /// flag - so the list cannot go stale against the table the OS gives. Print
-/// Screen, Pause, NumLock, Enter and right Shift are not on it.
+/// Screen, Pause, NumLock, Enter and right Shift are not on it. Microsoft's
+/// table carries a Power row (`0xE05E`) that the list does not hold: the
+/// prose list of the same page does not name Power either, and the key is
+/// unreachable today - `windows` 0.62.2 has no `VK_POWER`, the config
+/// cannot name it, and `MapVirtualKeyW` gives `0x5E` no scan code on the
+/// build this was measured on.
 const EXTENDED_KEYS: [VIRTUAL_KEY; 36] = [
     VK_CANCEL,
     VK_LWIN,
@@ -858,11 +863,12 @@ mod tests {
     /// through `MapVirtualKeyW`, which only queries the calling thread's
     /// layout, so this test injects nothing. Every key is checked against
     /// Microsoft's documented low byte, against the low byte of whatever
-    /// the table returned, against the documented `0xE0` prefix and against
-    /// the rule of D17 applied to whatever the table returned, so the flag
-    /// does not depend on the Windows build: on the build this was measured
-    /// on (10.0.26300) the OS gives the ten navigation keys no prefix, and
-    /// the layouts `0x04090409` and `0x04190419` agree on that.
+    /// the table returned and against the rule of D17 applied to whatever
+    /// the table returned; the documented outcome is asserted for the keys
+    /// of Microsoft's list, so the flag does not depend on the Windows
+    /// build: on the build this was measured on (10.0.26300) the OS gives
+    /// the ten navigation keys no prefix, and the layouts `0x04090409` and
+    /// `0x04190419` agree on that.
     #[test]
     fn the_table_holds_the_scan_codes_of_the_layout_independent_keys() {
         let table = ScanTable::from_map_virtual_key();
@@ -889,7 +895,13 @@ mod tests {
                 );
             }
             let extended = ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0;
-            if extended != expected_extended {
+            // The documented outcome is asserted for the keys of the list
+            // only (ruling R2-M1): for a key whose documented flag is
+            // `false` the rule line below is the assertion, because a build
+            // that prefixes such a key - Microsoft's table gives Print
+            // Screen, Pause, NumLock and the keypad Enter an `0xE0` form -
+            // must keep the flag the OS gives it.
+            if expected_extended && extended != expected_extended {
                 report += &format!(
                     "{vk:?}: the record's extended flag is {extended}, expected {expected_extended}\n"
                 );
@@ -909,6 +921,27 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{report}");
+    }
+
+    /// The OS prefix sets the flag on its own, for a key that is not on
+    /// Microsoft's extended-key list (cut D17, rulings Q9 and R2-F1): a
+    /// build that prefixes such a key must not lose the flag. The table is
+    /// synthetic, so the test does not depend on what this machine gives.
+    #[test]
+    fn the_os_prefix_sets_the_flag_for_a_key_that_is_not_on_the_list() {
+        assert!(
+            !EXTENDED.get(usize::from(VK_A.0)).copied().unwrap_or(false),
+            "the key of this test is off Microsoft's list"
+        );
+        let mut raw = [0_u32; 256];
+        raw[usize::from(VK_A.0)] = 0xE01E;
+        let table = ScanTable { raw };
+        let ki = keyboard(input_of(Stroke::key_down(VK_A), &table));
+        assert_eq!(ki.wScan, 0x1E);
+        assert!(
+            ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0 != 0,
+            "the OS prefix gives the flag even for a key off the list"
+        );
     }
 
     /// The extended-key index and the documented list cannot disagree (cut
