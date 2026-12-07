@@ -161,6 +161,12 @@
 //!   drained outside the timing: what a `SwitchLanguage` or a
 //!   `PostMessage` action costs on the hook path. Evidence.
 //!
+//! - R21: the build half of `send_counted` for the masked `PressKey(Left)`
+//!   batch, through `input::build_records`: `Batch::new()`, `push_mask()`,
+//!   `push_press(VK_LEFT)`, the 16-slot buffer, the four `input_of` writes
+//!   and the slice over them, with no `SendInput`. Its setup fills the scan
+//!   table once, so the writes read the real table. Evidence: R22 is the
+//!   gate of this path.
 //! - R21v: one `MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC_EX)`, the mean of
 //!   1000 calls per sample: the read-only call that the scan-code table of
 //!   roadmap item 3.1 replaces on the key path. It reads the calling
@@ -812,6 +818,29 @@ fn r17a_async_key_state(count: usize) -> Vec<Duration> {
         // memory of ours and may be called from any thread.
         std::hint::black_box(unsafe { GetAsyncKeyState(i32::from(VK_F13.0)) });
     })
+}
+
+/// R21: the build half of `send_counted` for the masked `PressKey(Left)`
+/// batch (roadmap item 3.1), through `input::build_records`: `Batch::new()`,
+/// `push_mask()`, `push_press(VK_LEFT)`, the 16-slot buffer, the four
+/// `input_of` writes and the slice over them. No `SendInput`: the wrapper
+/// fills a buffer of its own and returns how many records the slice holds.
+/// The table is filled once before the samples, so the writes read the real
+/// one and not `ScanTable::ZERO`.
+fn r21_build_records(count: usize) -> Vec<Duration> {
+    use crate::platform::input::{Batch, build_records, init_scan_table};
+
+    init_scan_table();
+    let mut samples = Vec::with_capacity(count);
+    for _ in 0..count {
+        let begun = Instant::now();
+        let mut batch = Batch::new();
+        batch.push_mask();
+        let _ = batch.push_press(VK_LEFT);
+        std::hint::black_box(build_records(&batch));
+        samples.push(begun.elapsed());
+    }
+    samples
 }
 
 /// R21v: one `MapVirtualKeyW(VK_LEFT, MAPVK_VK_TO_VSC_EX)`, which only reads
@@ -2096,6 +2125,12 @@ fn latency_bench() {
             id: "R28",
             what: "keyboard_hook_callback, F13 key-down bound to Paste, queued for a recording executor that drops it behind a waiting Paste (fake clipboard and desk)",
             samples: r28_paste_key_down(2_000),
+            key_down: None,
+        },
+        Row {
+            id: "R21",
+            what: "the build of the masked PressKey(VK_LEFT) batch through input::build_records, no SendInput",
+            samples: r21_build_records(2_000),
             key_down: None,
         },
         Row {
