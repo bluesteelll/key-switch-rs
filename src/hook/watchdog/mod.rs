@@ -2842,19 +2842,25 @@ mod tests {
     /// function, so a real violation can slip past the scan. `src/scan.rs`
     /// pins the reader itself; this pins the three call sites of this file,
     /// so that reverting one of them to raw lines fails here and names it.
+    /// The calls are counted, so that one surviving call next to raw ranges
+    /// fails too, and the raw-line idiom is forbidden in the same body
+    /// (ruling R2-F2, R2-M3). A range computed in a helper outside the body
+    /// is not caught by this pin.
     #[test]
     fn the_watchdog_scans_read_their_ranges_through_the_code_reader() {
         let text = source("src/hook/watchdog/mod.rs");
         let code = code_lines(&text);
         let lines: Vec<&str> = code.iter().map(String::as_str).collect();
-        for (name, signature) in [
+        for (name, signature, expected) in [
             (
                 "the_watchdog_injects_no_input",
                 concat!("fn the_watchdog_", "injects_no_input("),
+                1,
             ),
             (
                 "no_key_data_leaves_the_raw_input_read",
                 concat!("fn no_key_data_leaves_", "the_raw_input_read("),
+                3,
             ),
             (
                 "the_buffered_read_answers_through_the_method_that_clears_its_buffer",
@@ -2862,16 +2868,22 @@ mod tests {
                     "fn the_buffered_read_answers_",
                     "through_the_method_that_clears_its_buffer("
                 ),
+                1,
             ),
         ] {
             let body = test_fn_lines(&lines, signature);
-            let reads_code = body
+            let calls = body
                 .iter()
-                .any(|line| line.contains(concat!("fn_", "lines(")));
-            assert!(
-                reads_code,
-                "{name} does not take its range from scan::fn_lines"
+                .filter(|line| line.contains(concat!("fn_", "lines(&text,")))
+                .count();
+            assert_eq!(
+                calls, expected,
+                "{name} takes every range from scan::fn_lines"
             );
+            let raw = body.iter().any(|line| {
+                line.contains(concat!("posi", "tion(")) && line.contains(concat!("tri", "m()"))
+            });
+            assert!(!raw, "{name} computes a range on raw lines");
         }
     }
 
