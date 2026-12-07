@@ -825,6 +825,9 @@ minor version; such entries sit under **Changed** and start with
 
 ### Fixed
 
+- `Text` presses Enter for `\n`, `\r` and `\r\n` and Tab for `\t`
+  (roadmap item 3.1, known issue 34).
+
 - KS-15 (roadmap item 3.2): a sequence step counts only on a key-down of
   one of its own trigger keys. A step was a subset test over the keys
   held, so with `["F13","F13"]` and F13 held, pressing `A` completed the

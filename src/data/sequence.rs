@@ -131,26 +131,20 @@ pub(crate) fn run_step(step: &SequenceStep, target: HWND) {
     }
 }
 
-/// Emits each UTF-16 code unit as a Unicode key-down/key-up pair. Surrogate
-/// pairs (anything outside the BMP — most emoji, less common CJK) are sent
-/// as two separate code units; Windows recombines them into a single
-/// character when delivering to the target application.
+/// Emits `s` as one batch: one Enter press for `\r\n`, `\n` and `\r`, one
+/// Tab press for `\t`, and every other UTF-16 code unit as a Unicode
+/// key-down/key-up pair. Surrogate pairs (anything outside the BMP — most
+/// emoji, less common CJK) are sent as two separate code units; Windows
+/// recombines them into a single character when delivering to the target
+/// application.
 ///
 /// The one builder of both the macro step `Text` and the `Text` action
 /// (`Win32Runner::action`): the whole text goes out in one `SendInput`, so
 /// no other input lands inside it.
 pub(crate) fn type_text(s: &str) {
-    // Two strokes per code unit (down + up). UTF-16 length is the right
-    // capacity bound because that is the unit `Stroke::Unicode` carries.
-    let cap = s.encode_utf16().count().saturating_mul(2);
-    if cap == 0 {
+    let strokes = input::text_strokes(s);
+    if strokes.is_empty() {
         return;
-    }
-
-    let mut strokes: Vec<Stroke> = Vec::with_capacity(cap);
-    for unit in s.encode_utf16() {
-        strokes.push(Stroke::Unicode { unit, up: false });
-        strokes.push(Stroke::Unicode { unit, up: true });
     }
 
     let sent = input::send_strokes(&strokes);
@@ -360,5 +354,109 @@ mod tests {
                 "no line ends with {expected:?}: {lines:?}"
             );
         }
+    }
+
+    /// `Text` presses Enter for `\n` (cut D8, known issue 34): `type_text`
+    /// records one batch of six strokes, in the order of the text.
+    #[test]
+    fn type_text_presses_enter_for_a_newline() {
+        let _ = input::recorded();
+        type_text("a\nb");
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0);
+        assert_eq!(entries.len(), 1, "one batch: {entries:?}");
+        match entries[0] {
+            input::Recorded::Batch {
+                strokes,
+                len,
+                truncated,
+                sent,
+            } => {
+                assert_eq!(len, 6);
+                assert!(!truncated);
+                assert_eq!(sent, 6);
+                let expected = [
+                    Stroke::Unicode {
+                        unit: 0x61,
+                        up: false,
+                    },
+                    Stroke::Unicode {
+                        unit: 0x61,
+                        up: true,
+                    },
+                    Stroke::key_down(VK_RETURN),
+                    Stroke::key_up(VK_RETURN),
+                    Stroke::Unicode {
+                        unit: 0x62,
+                        up: false,
+                    },
+                    Stroke::Unicode {
+                        unit: 0x62,
+                        up: true,
+                    },
+                ];
+                for (index, (got, want)) in strokes[..6].iter().zip(&expected).enumerate() {
+                    assert_eq!(got, want, "stroke {index} is {got:?}, expected {want:?}");
+                }
+            }
+            other => panic!("a batch was expected, not {other:?}"),
+        }
+    }
+
+    /// An empty text records nothing (cut D8): no batch, no dropped entry.
+    #[test]
+    fn an_empty_text_records_nothing() {
+        let _ = input::recorded();
+        type_text("");
+        let (entries, dropped) = input::recorded();
+        assert_eq!(dropped, 0);
+        assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    /// The long-text acceptance (cut D8, K1-I3): 2,000 `a` characters go
+    /// out in one call, through the macro step and through the `Text`
+    /// action.
+    #[test]
+    fn a_long_text_is_one_call_of_four_thousand_records() {
+        use crate::core::executor::{Runner, Win32Runner};
+        use crate::core::windows_actions::BindAction;
+
+        let long = "a".repeat(2_000);
+        let check = |label: &str| {
+            let (entries, dropped) = input::recorded();
+            assert_eq!(dropped, 0, "{label}: no dropped entry");
+            assert_eq!(entries.len(), 1, "{label}: one batch: {entries:?}");
+            match entries[0] {
+                input::Recorded::Batch {
+                    strokes,
+                    len,
+                    truncated,
+                    sent,
+                } => {
+                    assert_eq!(len, 4_000, "{label}");
+                    assert!(truncated, "{label}: the record holds a prefix");
+                    assert_eq!(sent, 4_000, "{label}");
+                    for (index, stroke) in strokes.iter().enumerate() {
+                        assert_eq!(
+                            *stroke,
+                            Stroke::Unicode {
+                                unit: 0x61,
+                                up: index % 2 == 1,
+                            },
+                            "{label}: stroke {index}"
+                        );
+                    }
+                }
+                other => panic!("{label}: a batch was expected, not {other:?}"),
+            }
+        };
+
+        let _ = input::recorded();
+        type_text(&long);
+        check("the macro step");
+
+        let _ = input::recorded();
+        Win32Runner.action(&BindAction::Text(Arc::from(long.as_str())));
+        check("the Text action");
     }
 }

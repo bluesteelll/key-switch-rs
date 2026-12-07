@@ -107,8 +107,8 @@
 // )
 // OpenUrl("https://...")  — ShellExecute "open": URL, mailto:, file path, exe
 // Text("...")             — type the text at once (one batch, layout-
-//                            independent); runs on the action executor;
-//                            Text("") is an error
+//                            independent; \n \r \r\n press Enter, \t Tab);
+//                            runs on the action executor; Text("") is an error
 // Paste("...")            - put the text on the clipboard, press Ctrl+V and put the
 //                            previous clipboard content back 500 ms later; Paste(text:
 //                            "...", keys: "Shift+Insert", restore_delay: 800) sets the
@@ -170,8 +170,8 @@
 // Delay(100)              — wait N ms on the action executor's timer;
 //                            other macros and actions go on meanwhile,
 //                            and swch off, a reload or exit cut it short
-// Text("Hello 🚀")        — type Unicode (layout-independent, supports
-//                            emoji via UTF-16 surrogate pairs)
+// Text("Hello 🚀")        — type Unicode (layout-independent, emoji via
+//                            surrogate pairs; \n \r \r\n press Enter, \t Tab)
 // Paste("...")           - paste the text through the clipboard (same as the action)
 // Key("Enter")            — synthesize one key press
 // Combo("Ctrl+S")         — synthesize a chord (modifiers held during press)

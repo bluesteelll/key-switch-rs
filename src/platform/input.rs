@@ -297,6 +297,41 @@ pub(crate) fn send_strokes(strokes: &[Stroke]) -> u32 {
     sent
 }
 
+/// The strokes of `text`, in the order of the text: one Enter press for
+/// `\r\n`, `\n` and `\r`, one Tab press for `\t`, and the UTF-16 units of
+/// every other scalar value as Unicode key-down/key-up pairs (two units
+/// for a surrogate pair). The whole text is one batch and one
+/// `SendInput`, so no other input lands inside it (cut D8).
+pub(crate) fn text_strokes(text: &str) -> Vec<Stroke> {
+    // Two strokes per code unit (down + up); the Enter and Tab rules can
+    // only make a text shorter, never longer.
+    let mut strokes = Vec::with_capacity(text.encode_utf16().count().saturating_mul(2));
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let key = match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                VK_RETURN
+            }
+            '\n' => VK_RETURN,
+            '\t' => VK_TAB,
+            other => {
+                let mut units = [0_u16; 2];
+                for &mut unit in other.encode_utf16(&mut units) {
+                    strokes.push(Stroke::Unicode { unit, up: false });
+                    strokes.push(Stroke::Unicode { unit, up: true });
+                }
+                continue;
+            }
+        };
+        strokes.push(Stroke::key_down(key));
+        strokes.push(Stroke::key_up(key));
+    }
+    strokes
+}
+
 /// The key-down and key-up of `vk` in one `SendInput` on the calling thread:
 /// what `PressKey`, `Media` and `ToggleCapsLock` send.
 pub(crate) fn send_press(vk: VIRTUAL_KEY) -> u32 {
@@ -820,6 +855,109 @@ mod tests {
             table().lookup(VK_LEFT) != 0,
             "the filled table gives the Left key a scan code"
         );
+    }
+
+    /// The strokes of a text (cut D8): one Enter press for `\n`, `\r` and
+    /// `\r\n`, one Tab press for `\t`, and the UTF-16 units of every other
+    /// scalar value, in the order of the text.
+    #[test]
+    fn text_strokes_presses_enter_and_tab_and_keeps_the_order_of_the_text() {
+        let unicode = |unit: u16| {
+            [
+                Stroke::Unicode { unit, up: false },
+                Stroke::Unicode { unit, up: true },
+            ]
+        };
+        let enter = [Stroke::key_down(VK_RETURN), Stroke::key_up(VK_RETURN)];
+        let tab = [Stroke::key_down(VK_TAB), Stroke::key_up(VK_TAB)];
+
+        let mixed = text_strokes("a\nb\tc\r\nd");
+        assert_eq!(mixed.len(), 14, "{mixed:?}");
+        assert_eq!(
+            mixed,
+            [
+                unicode(0x61),
+                enter,
+                unicode(0x62),
+                tab,
+                unicode(0x63),
+                enter,
+                unicode(0x64),
+            ]
+            .concat()
+        );
+
+        // A lone `\r` is one Enter, and a text that ends in `\r\n` ends in
+        // one Enter, not two.
+        assert_eq!(
+            text_strokes("a\rb"),
+            [unicode(0x61), enter, unicode(0x62)].concat()
+        );
+        assert_eq!(text_strokes("a\r\n"), [unicode(0x61), enter].concat());
+        assert_eq!(text_strokes("\r\n\r\n"), [enter, enter].concat());
+
+        // A surrogate pair is two Unicode units, down and up each.
+        assert_eq!(
+            text_strokes("\u{1F680}"),
+            [
+                Stroke::Unicode {
+                    unit: 0xD83D,
+                    up: false
+                },
+                Stroke::Unicode {
+                    unit: 0xD83D,
+                    up: true
+                },
+                Stroke::Unicode {
+                    unit: 0xDE80,
+                    up: false
+                },
+                Stroke::Unicode {
+                    unit: 0xDE80,
+                    up: true
+                },
+            ]
+        );
+
+        // An empty text builds no stroke.
+        assert!(text_strokes("").is_empty());
+    }
+
+    /// A text with a unit in the private-use range keeps that unit, and its
+    /// record carries no extended flag (cut D8, K1-I1): `KEYEVENTF_UNICODE`
+    /// takes the character from `wScan`, so a rule that read the high byte
+    /// would send another character.
+    #[test]
+    fn text_strokes_keeps_a_private_use_unit_and_its_record_has_no_extended_flag() {
+        let strokes = text_strokes("a\u{E000}b");
+        assert_eq!(strokes.len(), 6, "{strokes:?}");
+        assert_eq!(
+            strokes[2],
+            Stroke::Unicode {
+                unit: 0xE000,
+                up: false
+            }
+        );
+        assert_eq!(
+            strokes[3],
+            Stroke::Unicode {
+                unit: 0xE000,
+                up: true
+            }
+        );
+        for stroke in &strokes {
+            let ki = keyboard(input_of(*stroke, table()));
+            assert_eq!(
+                ki.dwFlags.0 & KEYEVENTF_EXTENDEDKEY.0,
+                0,
+                "{stroke:?} carries the extended flag"
+            );
+        }
+        let ki = keyboard(input_of(strokes[2], table()));
+        assert_eq!(ki.wVk, VIRTUAL_KEY(0));
+        assert_eq!(ki.wScan, 0xE000);
+        assert!(ki.dwFlags.0 & KEYEVENTF_UNICODE.0 != 0);
+        assert_eq!(ki.dwExtraInfo, injected_sentinel());
     }
 
     /// A press is never split between two calls (cut D2): a full batch
